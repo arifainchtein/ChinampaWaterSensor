@@ -53,7 +53,8 @@
 //     the Sump) and ConfigWifiSTA over serial; the board's own network (192.168.50.1) when it cannot join for 2 min.
 //     Displays as the front panel is printed: DO top right, pH middle right (noPr/Err there),
 //     water C bottom right; TDS / EC / ORP (left column, not fitted) dark.
-#define FIRMWARE_VERSION 3
+// 4 = 2026-12-16: DO on the ORP display (bottom left): Build 1's top-row display driver has SDA/SCL swapped.
+#define FIRMWARE_VERSION 4
 #define FIRMWARE_BUILD_TIME __DATE__ " " __TIME__
 
 // ---------------------------------------------------------------- pins
@@ -1248,8 +1249,11 @@ struct DisplaySlot { uint8_t i2cAddress, firstCom; };
 //   top     TDS  (not fitted) | DO
 //   middle  EC   (not fitted) | pH
 //   bottom  ORP  (not fitted) | water temperature
-//                               pH          water C      DO mg/L      TDS          ORP          EC
-const DisplaySlot slots[6] = { { 0x71, 4 }, { 0x72, 4 }, { 0x70, 4 }, { 0x70, 0 }, { 0x72, 0 }, { 0x71, 0 } };
+// Build 1's top-row driver (IC5, 0x70) has SDA and SCL swapped on the PCB (pins 26/27), so it never answers and the
+// top row stays dark. DO is shown on the ORP display instead (bottom left; its label cycle reads "do"); EC stays
+// free for an EC probe. Fixed boards: put DO back on { 0x70, 4 }.
+//                               pH          water C      DO mg/L      TDS          (dead DO)    EC
+const DisplaySlot slots[6] = { { 0x71, 4 }, { 0x72, 4 }, { 0x72, 0 }, { 0x70, 0 }, { 0x70, 4 }, { 0x71, 0 } };
 const uint8_t chipAddresses[3] = { 0x70, 0x71, 0x72 };
 bool chipPresent[3] = { false, false, false };
 uint8_t displayRam[3][8];
@@ -1342,7 +1346,7 @@ void showValue(int slot, float v, int decimals) {
   showText(slot, b);
 }
 
-// Only the right column is used: DO mg/L, pH, water C. The left column (TDS, EC, ORP: not fitted) stays dark.
+// Shown: DO mg/L (on the ORP display, see slots), pH, water C. TDS and EC (not fitted) stay dark.
 // Network, calibration state and clock are on the LEDs and the page. A pH problem shows on the pH display
 // itself: noPr (nothing on J9) or Err (no ADC / amplifier at a rail).
 void updateDisplays() {
