@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="en">
-<!-- ChinampaWaterSensor's page (2026-12-16, firmware v2), styled like Chinampa's own page. Served gzipped from
+<!-- ChinampaWaterSensor's page (2026-12-16, firmware v3: the board drawn as it is now, LED colours by value), styled like Chinampa's own page. Served gzipped from
      flash (WebPage.h, made by build_web.py) at http://192.168.4.50/ on the Sump's WiFi.
      Data: GET /api/state?ui=1 (every 5 s, every 2 s while a calibration is open). Buttons: POST /api/action answers
      {ok, id} at once (the async web server only queues it); the board's loop() does it and /api/state "action"
@@ -32,6 +32,24 @@ hr { border:0; border-top:1px solid var(--line); margin:14px 0; }
 .pill { border-radius:999px; padding:6px 14px; font-size:15px; font-weight:600; color:#fff; background:var(--grey); white-space:nowrap; }
 .pill.blue { background:var(--blue); } .pill.green { background:var(--green); } .pill.red { background:var(--red); }
 .pill.amber { background:var(--amber); color:#212529; } .pill.off { background:#e9ecef; color:#495057; }
+.front { display:flex; flex-wrap:wrap; gap:16px; padding:12px; align-items:flex-start; }
+.front svg { width:100%; max-width:520px; height:auto; flex:1 1 320px; border-radius:6px; }
+.front .legend { flex:1 1 280px; font-size:14px; }
+.legend .lr { display:flex; gap:8px; align-items:flex-start; padding:5px 0; border-bottom:1px solid var(--line); }
+.legend .lr:last-child { border-bottom:0; }
+.legend .dot { width:14px; height:14px; border-radius:50%; flex:0 0 14px; margin-top:2px; border:1px solid #adb5bd; background:#f1f3f5; }
+.legend .dot.green { background:#22c55e; border-color:#15803d; } .legend .dot.yellow { background:#facc15; border-color:#a16207; }
+.legend .dot.red { background:#ef4444; border-color:#991b1b; } .legend .dot.blue { background:#3b82f6; border-color:#1d4ed8; }
+.legend .dot.cyan { background:#22d3ee; border-color:#0e7490; }
+.legend .rule { font-size:13px; padding:4px 0 8px 0; border-bottom:1px solid var(--line); }
+.legend .rule .dot { display:inline-block; vertical-align:-2px; margin:0 3px 0 8px; }
+.legend b { white-space:nowrap; } .legend .why { color:var(--grey); }
+.legend .note { color:var(--grey); font-size:13px; margin-top:8px; }
+.pcb { fill:#3f4030; } .silk { fill:#f4f4f0; font-family:system-ui,sans-serif; text-anchor:middle; dominant-baseline:middle; }
+.dsp { fill:#141414; } .sg { fill:#2e1210; } .sg.on { fill:#ff4433; }
+.ldb { fill:#f2f2f2; stroke:#bdbdbd; stroke-width:0.2; } .ld { fill:#dcdcdc; }
+.ld.green { fill:#22e06b; } .ld.yellow { fill:#ffd21f; } .ld.red { fill:#ff3b30; } .ld.blue { fill:#3b8bff; } .ld.cyan { fill:#22e5f5; }
+.term { fill:#3cbf6c; } .hole { fill:#e8e8e8; }
 .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(250px,1fr)); gap:12px; }
 .card { border:1px solid var(--line); border-radius:8px; overflow:hidden; background:#fff; }
 .card .hd { background:var(--bg); border-bottom:1px solid var(--line); padding:8px 12px; font-size:20px; font-weight:500; display:flex; align-items:center; }
@@ -75,6 +93,13 @@ ol.steps { margin:4px 0 8px 0; padding-left:20px; font-size:15px; } ol.steps li 
 .result.bad { border:1px solid var(--red); background:#fdecea; }
 .captured { font-size:14px; margin:6px 0; }
 .captured div { padding:2px 0; }
+.nets { border:1px solid var(--line); border-radius:6px; margin:6px 0; max-height:260px; overflow:auto; }
+.net { display:flex; align-items:center; gap:8px; padding:8px 10px; border-bottom:1px solid var(--line); cursor:pointer; font-size:15px; }
+.net:last-child { border-bottom:0; } .net:hover { background:var(--bg); } .net.sel { background:#e7f1ff; }
+.net .nm { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .net .sg2 { color:var(--grey); font-size:13px; }
+.net .fas { font-size:13px; color:var(--grey); }
+#wifiicon { cursor:pointer; flex:0 0 auto; }
+.linkbar { flex-wrap:nowrap; } .linkbar #readby { min-width:0; } .linkbar #ssid { text-align:right; min-width:0; overflow-wrap:anywhere; }
 .msg { font-size:14px; margin-top:8px; min-height:1.2em; }
 .msg.err { color:var(--red); }
 .good { color:var(--green); font-weight:600; } .warn { color:#b07900; font-weight:600; } .bad { color:var(--red); font-weight:600; }
@@ -90,7 +115,7 @@ ol.steps { margin:4px 0 8px 0; padding-left:20px; font-size:15px; } ol.steps li 
   </header>
   <hr>
   <div id="offline">The water sensor is not answering - retrying</div>
-  <div class="linkbar"><span id="readby" style="flex:1"></span><span id="ssid">SumpTrough</span><i class="fas fa-wifi" id="wifiicon" style="font-size:20px;color:var(--blue)"></i></div>
+  <div class="linkbar"><span id="readby" style="flex:1"></span><span id="ssid">SumpTrough</span><a id="wifiicon" title="WiFi: choose the network"><i class="fas fa-wifi" style="font-size:20px"></i></a></div>
   <div class="pills" id="pills"></div>
 
   <!-- ================================================================ Settings (header cog) -->
@@ -106,6 +131,31 @@ ol.steps { margin:4px 0 8px 0; padding-left:20px; font-size:15px; } ol.steps li 
       <div id="devinfo"></div>
       <p class="note">Chinampa (or curl) reads the readings at <a href="/api/state">/api/state</a>.</p>
       <button class="btn grey" id="restart">Restart the board</button>
+    </div>
+    <div class="ft"><button class="btn green close">Close</button></div>
+  </div>
+
+  <!-- ================================================================ WiFi (the header's WiFi icon, as Daffodil's) -->
+  <div class="card panel" id="p-wifi">
+    <div class="hd"><span>WiFi</span><a class="close" title="Close">&times;</a></div>
+    <div class="bd">
+      <div class="sect">Now</div>
+      <div id="wf-now"></div>
+      <div class="sect">Join a network</div>
+      <p class="note">For the bench or the office. Choose a network (or type its name), give its password, and the board joins it
+        and takes an address from that router. The board leaves this network to do it, so this page stops answering here: find the
+        board's new address on the router, or with the Status command over USB.</p>
+      <button class="btn grey" id="wf-scan">Scan for networks</button> <span class="note" id="wf-scaninfo"></span>
+      <div class="nets" id="wf-list" style="display:none"></div>
+      <div class="field"><label>Network</label><input id="wf-ssid" type="text" autocomplete="off" placeholder="the network's name (SSID)"></div>
+      <div class="field"><label>Password</label><input id="wf-pass" type="password" autocomplete="new-password" placeholder="blank for an open network"></div>
+      <button class="btn" id="wf-join">Join this network</button>
+      <div class="sect">Back on the Sump</div>
+      <p class="note">In the Chinampa the board lives on the Sump's network, SumpTrough, at 192.168.4.50: that is where Chinampa reads it.</p>
+      <button class="btn green" id="wf-sump">Join the Sump (SumpTrough, 192.168.4.50)</button>
+      <div class="msg" id="wf-msg"></div>
+      <p class="note">If the board cannot join the chosen network within 2 minutes, it opens its own network <b id="wf-apname">ChinH2O</b>:
+        join it from a phone and open <b>http://192.168.50.1/</b> to choose again. It closes once the board is on a network.</p>
     </div>
     <div class="ft"><button class="btn green close">Close</button></div>
   </div>
@@ -228,6 +278,9 @@ ol.steps { margin:4px 0 8px 0; padding-left:20px; font-size:15px; } ol.steps li 
   </div>
 
   <!-- ================================================================ main cards -->
+  <div class="card" style="margin-bottom:12px"><div class="hd"><span>The board</span></div>
+    <div class="front"><svg id="board" viewBox="25 26 130 169" role="img" aria-label="The sensor board's front: displays and LEDs as they are now"></svg>
+      <div class="legend" id="legend"></div></div></div>
   <div class="grid">
     <div class="card"><div class="hd"><span>pH</span><a class="open" data-panel="p-ph" title="Calibrate"><i class="fas fa-cog"></i></a></div>
       <div class="bd"><div class="big" id="ph-v">-</div><div class="state" id="ph-s"></div>
@@ -237,6 +290,9 @@ ol.steps { margin:4px 0 8px 0; padding-left:20px; font-size:15px; } ol.steps li 
     <div class="card"><div class="hd"><span>Dissolved oxygen</span><a class="open" data-panel="p-do" title="Calibrate"><i class="fas fa-cog"></i></a></div>
       <div class="bd"><div class="big" id="do-v">-</div><div class="state" id="do-s"></div></div>
       <div class="ft" id="do-f"></div></div>
+    <div class="card"><div class="hd"><span>Fish tank level</span></div>
+      <div class="bd"><div class="big" id="lv-v">-</div><div class="state" id="lv-s" style="color:var(--grey)"></div></div>
+      <div class="ft" id="lv-f"></div></div>
     <div class="card"><div class="hd"><span>Water temperature</span></div>
       <div class="bd"><div class="big" id="t-v">-</div><div class="state" id="t-s" style="color:var(--grey)"></div></div>
       <div class="ft" id="t-f"></div></div>
@@ -244,6 +300,90 @@ ol.steps { margin:4px 0 8px 0; padding-left:20px; font-size:15px; } ol.steps li 
 </div>
 
 <script>
+// ---- the board's front, drawn from the PCB (mm, as in KiCad): displays, LEDs, silkscreen, terminals
+var PANEL_DISPLAYS = [[61.2, 74.5], [102.4, 74.5], [61.2, 113.8], [102.4, 113.8], [61.2, 153.1], [102.4, 153.1]];  // TDS DO EC pH ORP temp
+var PANEL_LABELS = [['TDS', 60.6, 63.5], ['DO', 102.6, 63.5], ['EC', 60.6, 103.5], ['PH', 102.6, 103.5], ['ORP', 60.6, 143.5], ['TEMP', 103, 143.5]];
+var PANEL_LEDS = [[60, 56], [103, 56], [60, 96], [103, 96], [60, 136], [103, 136], [132.5, 102.4], [141, 102.4], [132.5, 111.4], [141, 111.4]];
+var LED_ROLE = ['TDS', 'DO', 'EC', 'pH', 'ORP', 'Water temperature', 'Tank level sensor', 'WiFi', 'Read by Chinampa', 'Calibration / clock'];
+function buildBoard() {
+  var h = [];
+  h.push('<defs><filter id="glow" x="-1" y="-1" width="3" height="3"><feGaussianBlur stdDeviation="1.1"/></filter></defs>');
+  h.push('<rect class="pcb" x="25" y="26" width="130" height="169" rx="1.5"/>');
+  h.push('<rect x="125" y="27.8" width="18.4" height="24.6" rx="0.6" fill="#d9d9d9" stroke="#9e9e9e" stroke-width="0.3"/><text class="silk" x="134.2" y="40" font-size="2.6" style="fill:#555">ESP32</text>');
+  h.push('<rect x="56.5" y="30.5" width="4" height="4" fill="#cfcfcf"/><text class="silk" x="58.5" y="39" font-size="2.2">Reset</text>');
+  h.push('<text class="silk" x="79.6" y="95.4" font-size="1.5">Chinampa Sensor Board</text><text class="silk" x="79.6" y="97.3" font-size="1.5">Build 1</text>');
+  h.push('<text class="silk" x="136.7" y="87" font-size="5.4">WATER</text><text class="silk" x="136.7" y="93.3" font-size="5.4">LEVEL</text>');
+  PANEL_LABELS.forEach(function(l) { h.push('<text class="silk" x="' + l[1] + '" y="' + l[2] + '" font-size="6.2">' + l[0] + '</text>'); });
+  PANEL_DISPLAYS.forEach(function(p, i) {
+    h.push('<rect class="dsp" x="' + (p[0] - 14.7) + '" y="' + (p[1] - 6.75) + '" width="29.4" height="13.5" rx="0.4"/>');
+    for (var dg = 0; dg < 4; dg++) {
+      var x = p[0] - 14.7 + 2.2 + dg * 7.0, y = p[1] - 4.5, w = 4.4, hh = 9, t = 0.95, half = hh / 2;
+      var R = [[x + t, y, w - 2 * t, t], [x + w - t, y + t, t, half - 1.5 * t], [x + w - t, y + half + 0.5 * t, t, half - 1.5 * t],
+               [x + t, y + hh - t, w - 2 * t, t], [x, y + half + 0.5 * t, t, half - 1.5 * t], [x, y + t, t, half - 1.5 * t], [x + t, y + half - t / 2, w - 2 * t, t]];
+      var cx = (x + w / 2).toFixed(2), cy = p[1].toFixed(2);  // slant each digit about its own centre
+      h.push('<g transform="translate(' + cx + ' ' + cy + ') skewX(-5) translate(' + (-cx) + ' ' + (-cy) + ')">');
+      R.forEach(function(r, sgi) { h.push('<rect class="sg" id="sg' + i + '_' + dg + '_' + sgi + '" x="' + r[0].toFixed(2) + '" y="' + r[1].toFixed(2) + '" width="' + r[2].toFixed(2) + '" height="' + r[3].toFixed(2) + '" rx="0.25"/>'); });
+      h.push('<circle class="sg" id="sg' + i + '_' + dg + '_7" cx="' + (x + w + 0.85).toFixed(2) + '" cy="' + (y + hh - 0.5).toFixed(2) + '" r="0.5"/></g>');
+    }
+  });
+  PANEL_LEDS.forEach(function(p, i) {
+    h.push('<g><title>LED' + (i + 1) + ': ' + LED_ROLE[i] + '</title><circle id="lg' + i + '" cx="' + p[0] + '" cy="' + p[1] + '" r="3.6" filter="url(#glow)" opacity="0"/>' +
+           '<rect class="ldb" x="' + (p[0] - 2.5) + '" y="' + (p[1] - 2.5) + '" width="5" height="5" rx="0.4"/><circle class="ld" id="ld' + i + '" cx="' + p[0] + '" cy="' + p[1] + '" r="1.7"/></g>');
+  });
+  // terminals along the bottom edge, as printed
+  [[28.6, 2], [40.3, 2], [52.5, 2], [64.4, 2], [76, 3], [134.05, 2], [146.25, 2]].forEach(function(t) {
+    h.push('<rect class="term" x="' + (t[0] - 2.6) + '" y="186.5" width="' + (t[1] * 5 + 0.2) + '" height="7.5" rx="0.4"/>');
+    for (var k = 0; k < t[1]; k++) h.push('<circle class="hole" cx="' + (t[0] - 0.1 + k * 5) + '" cy="190.5" r="1.7"/>');
+  });
+  [['Tank Level', 36.5, 178.6, 2.2], ['V50 GND  T25 E33', 37.1, 182.6, 1.9], ['Flow Sensors', 61.5, 177.6, 2.1], ['Sump  Fish', 61.5, 180.2, 2.1],
+   ['GND V50   32 18', 60, 182.6, 1.9], ['Water Temp', 82, 179, 2.2], ['19 V33 GND', 81, 182.6, 1.9], ['B   A   VCC GND', 143.5, 182.4, 2.1]].forEach(function(l) {
+    h.push('<text class="silk" x="' + l[1] + '" y="' + l[2] + '" font-size="' + l[3] + '">' + l[0] + '</text>');
+  });
+  $('board').innerHTML = h.join('');
+}
+var LED_GLOW = {green:'#22e06b', yellow:'#ffd21f', red:'#ff3b30', blue:'#3b8bff', cyan:'#22e5f5'};
+function renderBoard(s) {
+  if (!$('ld0')) buildBoard();
+  var seg = s.segments || [];
+  for (var i = 0; i < 6; i++) {
+    var base = Math.floor(i / 2) * 8 + (i % 2) * 4;  // rows top/middle/bottom; COM0-3 left, COM4-7 right
+    for (var dg = 0; dg < 4; dg++) {
+      var b = seg[base + dg] || 0;
+      for (var k = 0; k < 8; k++) $('sg' + i + '_' + dg + '_' + k).setAttribute('class', (b >> k) & 1 ? 'sg on' : 'sg');
+    }
+  }
+  var leds = s.leds || [];
+  for (var j = 0; j < 10; j++) {
+    var c = leds[j] || 'off';
+    $('ld' + j).setAttribute('class', 'ld ' + c);
+    $('lg' + j).setAttribute('fill', LED_GLOW[c] || 'none');
+    $('lg' + j).setAttribute('opacity', LED_GLOW[c] ? '0.9' : '0');
+  }
+  var L = s.led_limits || {}, rng = function(a) { return a ? num(a[0], 1) + '-' + num(a[1], 1) : '?'; };
+  var why = [
+    'not fitted',
+    'green ' + num(L.do_green_mgl, 0) + ' mg/L or more · yellow ' + num(L.do_yellow_mgl, 0) + '-' + num(L.do_green_mgl, 0) + ' · red below ' + num(L.do_yellow_mgl, 0) + ' · cyan: probe not answering',
+    'not fitted',
+    'green ' + rng(L.ph_green) + ' · yellow ' + rng(L.ph_yellow) + ' · red outside · cyan: no probe or no signal',
+    'not fitted',
+    'green ' + rng(L.t_green) + ' °C · yellow ' + rng(L.t_yellow) + ' · red outside · cyan: no sensor (25 °C assumed)',
+    'green: readings arriving · cyan: none',
+    'green: on the WiFi (' + esc(s.ssid || 'SumpTrough') + ') · red: not connected',
+    'blue: Chinampa read this board in the last 2 min',
+    'blue: a calibration is open · yellow: clock not set'];
+  var now = [null, s.do_ok ? num(s.do_mgl, 2) + ' mg/L' : 'no reading', null, s.ph === null ? (s.ph_status === 'no_probe' ? 'no probe' : 'no reading') : 'pH ' + num(s.ph, 2), null,
+             num(s.water_c, 1) + ' °C', s.tank_ok ? num(s.tank_cm, 1) + ' cm' : 'no reading', null, null, null];
+  var h = ['<div class="rule">Colours:<span class="dot green"></span>good<span class="dot yellow"></span>borderline' +
+           '<span class="dot red"></span>bad<span class="dot cyan"></span>no reading</div>'];
+  for (var n = 0; n < 10; n++) {
+    h.push('<div class="lr"><span class="dot ' + (leds[n] || 'off') + '"></span><div><b>LED' + (n + 1) + ' · ' + LED_ROLE[n] + '</b>' +
+           (now[n] ? ' · ' + esc(now[n]) : '') + '<br><span class="why">' + esc(why[n]) + '</span></div></div>');
+  }
+  h.push('<div class="note">The drawing shows what the board shows right now: the displays digit for digit, and the colour each LED should be. ' +
+         'On this Build 1 board the LEDs are wired wrongly on the PCB and stay dark, so this is the place to see them.</div>');
+  $('legend').innerHTML = h.join('');
+}
+
 var S = null, failures = 0, timer = null, open = '', refill = '';  // refill: fill the panel's inputs at the next render (after a save)
 
 function $(id) { return document.getElementById(id); }
@@ -280,7 +420,7 @@ function render() {
   $('name').textContent = s.name || 'Chinampa Water';
   $('time').textContent = s.time ? s.time : 'clock not set - open the settings (cog)';
   $('readby').textContent = s.polled_age_s === null ? 'Chinampa has not read this board since it started' : 'Read by Chinampa ' + ago(s.polled_age_s);
-  $('ssid').textContent = 'SumpTrough · ' + s.rssi + ' dBm';
+  $('ssid').textContent = (s.ssid || 'SumpTrough') + (s.ip ? ' · ' + s.ip : '') + ' · ' + s.rssi + ' dBm';
 
   var pills = [];
   function pill(cls, txt) { pills.push('<span class="pill ' + cls + '">' + esc(txt) + '</span>'); }
@@ -290,6 +430,7 @@ function render() {
   else pill(phClass(s.ph), 'pH ' + num(s.ph, 2));
   if (s.ph_cal.points === 0) pill('amber', 'pH not calibrated');
   else if (s.ph_cal.age_days !== null) pill(s.ph_cal.age_days > 35 ? 'amber' : 'green', 'pH calibrated ' + Math.floor(s.ph_cal.age_days) + ' d ago');
+  if (!s.tank_ok) pill('red', 'Tank level: no reading');
   if (!s.do_ok) pill('red', 'DO probe not answering');
   else pill(s.do_mgl >= 5 ? 'green' : (s.do_mgl >= 3 ? 'amber' : 'red'), 'DO ' + num(s.do_mgl, 1) + ' mg/L');
   if (!s.time) pill('amber', 'Clock not set');
@@ -318,11 +459,27 @@ function render() {
   $('do-s').style.color = s.do_ok ? COLOR[s.do_mgl >= 5 ? 'green' : (s.do_mgl >= 3 ? 'amber' : 'red')] : COLOR.red;
   $('do-f').textContent = s.do_ok ? 'probe at ' + num(s.do_water_c, 1) + ' °C · read ' + ago(s.do_age_s) : 'last reading ' + ago(s.do_age_s);
 
+  renderBoard(s);
+
+  // fish tank level card
+  if (s.tank_ok) {
+    $('lv-v').innerHTML = num(s.tank_cm, 1) + '<small> cm</small>';
+    $('lv-s').textContent = 'from the sensor down to the water';
+    $('lv-s').style.color = COLOR.grey || '';
+  } else {
+    $('lv-v').textContent = '-';
+    $('lv-s').textContent = 'no reading from the level sensor';
+    $('lv-s').style.color = COLOR.red;
+  }
+  $('lv-f').textContent = s.tank_age_s === null ? 'nothing received since the board started' : 'last reading ' + ago(s.tank_age_s);
+
   // temperature card
   $('t-v').innerHTML = num(s.water_c, 1) + '<small> °C</small>';
   $('t-s').textContent = 'from ' + SOURCE[s.water_c_source];
   $('t-f').textContent = 'used for the pH temperature compensation · board ' + num(s.board_c, 1) + ' °C';
 
+  $('wifiicon').style.color = s.wifi_up ? 'var(--blue)' : 'var(--red)';
+  if (open === 'p-wifi') renderWifi();
   if (open === 'p-ph') renderPh(refill === 'p-ph');
   if (open === 'p-do') renderDo(refill === 'p-do');
   refill = '';
@@ -444,10 +601,55 @@ function renderSet() {
   var s = S, phone = new Date();
   $('clockinfo').innerHTML = row('Board', s.time ? esc(s.time) : '<span class="bad">not set</span>') + row('This phone', esc(localIso(phone).replace('T', ' ')));
   $('devinfo').innerHTML = row('Firmware', 'ChinampaWaterSensor v' + s.firmware) + row('Up', dur(s.uptime_s) + ' (last start: ' + esc(s.reset) + ')') +
-    row('WiFi', 'SumpTrough, 192.168.4.50, ' + s.rssi + ' dBm') + row('Read by Chinampa', s.polls + ' times, last ' + ago(s.polled_age_s)) +
+    row('WiFi', esc(s.ssid || 'SumpTrough') + ', ' + esc(s.ip || 'not connected') + ', ' + s.rssi + ' dBm') + row('Read by Chinampa', s.polls + ' times, last ' + ago(s.polled_age_s)) +
     row('pH ADC (ADS1115 0x48)', s.ads ? 'ok' : '<span class="bad">not found</span>') + row('Clock chip (PCF8563)', s.rtc ? 'ok' : '<span class="bad">not found</span>') +
     row('J15 temperature probe', s.j15_c === null ? 'not fitted' : num(s.j15_c, 2) + ' °C') + row('Board temperature', num(s.board_c, 1) + ' °C');
 }
+// ---- WiFi panel
+function bars(r) { return r >= -55 ? 'excellent' : r >= -67 ? 'good' : r >= -75 ? 'fair' : 'weak'; }
+function renderWifi() {
+  var s = S, sc = s.wifi_scan || {nets: []};
+  $('wf-now').innerHTML = row('Network', esc(s.ssid) + (s.on_sump ? ' (the Sump)' : '')) +
+    row('State', s.wifi_up ? 'connected, ' + s.rssi + ' dBm (' + bars(s.rssi) + ')' : '<span class="bad">not connected</span>') +
+    row('Address', esc(s.ip || '-') + (s.on_sump ? ' (fixed)' : ' (from the router)')) +
+    (s.ap ? row('Own network', '<b>' + esc(s.ap) + '</b> open at 192.168.50.1') : '');
+  if (s.ap) $('wf-apname').textContent = s.ap;
+  $('wf-scan').disabled = sc.running;
+  $('wf-scaninfo').textContent = sc.running ? 'Scanning... (a few seconds)' : (sc.age_s === null ? '' : sc.nets.length + ' found ' + ago(sc.age_s));
+  if (sc.nets.length) {
+    var cur = $('wf-ssid').value;
+    $('wf-list').innerHTML = sc.nets.map(function(n, i) {
+      return '<div class="net' + (n.ssid === cur ? ' sel' : '') + '" data-i="' + i + '"><i class="fas fa-wifi"></i><span class="nm">' + esc(n.ssid) +
+        (n.ssid === s.ssid && s.wifi_up ? ' <span class="note">(connected)</span>' : '') + '</span><span class="sg2">' + n.rssi + ' dBm</span>' +
+        (n.lock ? '<i class="fas fa-lock" title="needs a password"></i>' : '') + '</div>';
+    }).join('');
+    $('wf-list').style.display = '';
+    Array.prototype.forEach.call($('wf-list').querySelectorAll('.net'), function(el) {
+      el.onclick = function() {
+        var n = sc.nets[+el.getAttribute('data-i')];
+        $('wf-ssid').value = n.ssid; $('wf-pass').value = '';
+        if (n.lock) $('wf-pass').focus();
+        renderWifi();
+      };
+    });
+  } else $('wf-list').style.display = 'none';
+}
+$('wf-scan').onclick = function() { action({'do':'wifiscan'}, $('wf-msg'), function() { $('wf-msg').textContent = ''; }); };
+$('wf-join').onclick = function() {
+  var ssid = $('wf-ssid').value.trim();
+  if (!ssid) { $('wf-msg').className = 'msg err'; $('wf-msg').textContent = 'Choose or type a network first'; return; }
+  if (!confirm('Join "' + ssid + '"? The board leaves its current network, so this page stops answering here.')) return;
+  action({'do':'wifijoin', ssid:ssid, pass:$('wf-pass').value}, $('wf-msg'), function(ok) {
+    if (ok) { $('wf-msg').className = 'msg'; $('wf-msg').textContent = 'Joining "' + ssid + '" in a few seconds. Find the board on that router as "' + (S.host || 'chinampa-water') + '", or with Status over USB.'; }
+  });
+};
+$('wf-sump').onclick = function() {
+  if (!confirm('Put the board back on the Sump (SumpTrough, 192.168.4.50)? This page stops answering here.')) return;
+  action({'do':'wifisump'}, $('wf-msg'), function(ok) {
+    if (ok) { $('wf-msg').className = 'msg'; $('wf-msg').textContent = 'Joining SumpTrough in a few seconds: the board will be at http://192.168.4.50/ on the Sump\'s network.'; }
+  });
+};
+
 function pad(n) { return (n < 10 ? '0' : '') + n; }
 function localIso(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds()); }
 
@@ -509,17 +711,19 @@ function waitFor(id, msgEl, done, until) {
 
 function openPanel(id) {
   open = (id && open !== id) ? id : '';
-  ['p-set', 'p-ph', 'p-do'].forEach(function(p) { $(p).classList.toggle('show', p === open); });
-  ['ph-msg', 'do-msg', 'setmsg'].forEach(function(m) { $(m).textContent = ''; });
+  ['p-set', 'p-ph', 'p-do', 'p-wifi'].forEach(function(p) { $(p).classList.toggle('show', p === open); });
+  ['ph-msg', 'do-msg', 'setmsg', 'wf-msg'].forEach(function(m) { $(m).textContent = ''; });
   if (S) {
     if (open === 'p-ph') { $('ph-t').value = ''; renderPh(true); }
     if (open === 'p-do') renderDo(true);
     if (open === 'p-set') renderSet();
+    if (open === 'p-wifi') { $('wf-pass').value = ''; renderWifi(); }
   }
   window.scrollTo(0, 0);
   schedule();
 }
 $('cog').onclick = function() { openPanel('p-set'); };
+$('wifiicon').onclick = function() { openPanel('p-wifi'); };
 Array.prototype.forEach.call(document.querySelectorAll('.open'), function(a) { a.onclick = function() { openPanel(a.getAttribute('data-panel')); }; });
 Array.prototype.forEach.call(document.querySelectorAll('.close'), function(b) { b.onclick = function() { openPanel(''); }; });
 

@@ -7,4 +7,5 @@
 struct CalFit { bool ok; String msg; float e7, s25, pct, worstPh; };
 
 // a button press on the page, queued by the web task for loop() (runAction())
-struct WebActionRequest { uint32_t id; String what, b, t, force, point, v, dt, correct; };
+struct WebActionRequest { uint32_t id; String what, b, t, force, point, v, dt, correct, ssid, pass; };
+enum LedColor : uint8_t { LED_OFF, LED_GREEN, LED_YELLOW, LED_RED, LED_BLUE, LED_CYAN };  // computeLeds()

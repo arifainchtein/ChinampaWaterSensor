@@ -5,7 +5,9 @@
 //
 // Chinampa Build 1 has no RS485, so this board uses the same trick as the Sump: it joins the Sump's own
 // WiFi (SSID SumpTrough, the Sump is the DHCP server at 192.168.4.1) with the fixed address 192.168.4.50
-// (outside the Sump's DHCP pool). On that WiFi:
+// (outside the Sump's DHCP pool). For the bench or the office, ConfigWifiSTA#<ssid>#<password>#<hostname> (as
+// Chinampa) puts another network in NVS "WIFIData": the board then joins that one with DHCP instead (Status and
+// the page show its address); ConfigWifiSTA#SumpTrough## goes back to the Sump at 192.168.4.50. On the Sump's WiFi:
 //     http://192.168.4.50/            the board's page (readings, pH and DO calibration wizards, clock)
 //     http://192.168.4.50/api/state   the readings as JSON - what Chinampa (or curl) pulls
 //     POST /api/action do=...         what the page's buttons send (queued for loop(), see runAction())
@@ -37,14 +39,21 @@
 #include <time.h>
 #include <sys/time.h>
 #include "WebPage.h"  // the web page, gzipped (build_web.py from web/index.html)
-#include "SketchTypes.h"  // CalFit, WebActionRequest
+#include "SketchTypes.h"  // CalFit, WebActionRequest, LedColor
 
 // Firmware version: the release number ProjectWallLabelMaker cuts (GitHub release / tag), as Chinampa - add 1 with
 // every exported release. Answered to GetFirmware and printed at boot.
 // 1 = 2026-12-16: pH (DFRobot V2 on the ADS1115) + DO (Renke, RS485) over the Sump's WiFi; web page (async server,
 //     as Chinampa) with calibration wizards for pH (1-3 buffers, buffer temperature tables, preview before saving)
 //     and DO (100 % and zero points, salinity, air pressure); /api/state for Chinampa; Paula's serial commands.
-#define FIRMWARE_VERSION 2
+// 2 = 2026-12-16: no-pH-probe check (noPr), DO reply skips the stray 0x00 the line turnaround leaves, DoFind.
+// 3 = 2026-12-16: fish tank level from the A02YYUW on J5 E33 (tank_cm in /api/state, LED 8), replacing the
+//     FishTank Daffodil's LoRa reading. LEDs by value (green / yellow / red), the page draws the front panel
+//     (displays and LEDs as they are now); WiFi chooser behind the header's WiFi icon (scan, join with DHCP, back to
+//     the Sump) and ConfigWifiSTA over serial; the board's own network (192.168.50.1) when it cannot join for 2 min.
+//     Displays as the front panel is printed: DO top right, pH middle right (noPr/Err there),
+//     water C bottom right; TDS / EC / ORP (left column, not fitted) dark.
+#define FIRMWARE_VERSION 3
 #define FIRMWARE_BUILD_TIME __DATE__ " " __TIME__
 
 // ---------------------------------------------------------------- pins
@@ -55,6 +64,8 @@
 #define I2C_SCL 22
 #define PIN_WATER_TEMP 19
 #define PIN_BOARD_TEMP 27
+#define PIN_TANK_ULTRASONIC 33     // J5 "E33" (Tank Level): the A02YYUW's TX (white). No level shifter here, so the
+                                   // sensor runs from 3.3 V (J15 V33/GND); its RX (yellow) stays unconnected.
 #define PIN_LEDS 4
 #define PIN_USB_POWER 23
 #define NUM_LEDS 10
@@ -64,7 +75,22 @@
 #define WIFI_PASSWORD ""
 const IPAddress MY_IP(192, 168, 4, 50), GATEWAY_IP(192, 168, 4, 1), SUBNET_MASK(255, 255, 255, 0);
 #define WIFI_RETRY_MS 60000UL  // not connected this long -> start a fresh connection attempt
+#define WIFI_AP_AFTER_MS 120000UL      // not connected this long -> also open the board's own network (the page stays reachable)
+#define WIFI_RETRY_WITH_AP_MS 300000UL // while that network is open, try the chosen one less often (a try disturbs it)
+#define WIFI_JOIN_DELAY_MS 5000UL      // the page's "join" waits this long, so the page sees the answer before the switch
+const IPAddress AP_IP(192, 168, 50, 1), AP_MASK(255, 255, 255, 0);  // the board's own network (not 192.168.4.x: the Sump's)
 #define POLLED_RECENTLY_MS 120000UL
+// LED colours (see computeLeds)
+#define LED_DO_GREEN_MGL 5.0f
+#define LED_DO_YELLOW_MGL 3.0f
+#define LED_PH_GREEN_LO 6.8f
+#define LED_PH_GREEN_HI 7.2f
+#define LED_PH_YELLOW_LO 6.5f
+#define LED_PH_YELLOW_HI 8.5f
+#define LED_T_GREEN_LO 20.0f
+#define LED_T_GREEN_HI 30.0f
+#define LED_T_YELLOW_LO 16.0f
+#define LED_T_YELLOW_HI 32.0f
 
 // ---------------------------------------------------------------- pH
 #define ADS_PH_ADDRESS 0x48
@@ -196,6 +222,47 @@ String timeText(time_t e) {
 
 String nowText() { return timeValid ? timeText(time(nullptr)) : ""; }
 uint32_t nowEpoch() { return timeValid ? (uint32_t)time(nullptr) : 0; }
+
+// ---------------------------------------------------------------- fish tank level (A02YYUW)
+// Replaces the FishTank Daffodil's LoRa reading (often stale, leaving Chinampa's solenoid shut): the same sensor,
+// read here and served with the rest over the Sump's WiFi. With its RX unconnected the A02YYUW streams on its own,
+// every 100-300 ms, 9600 8N1: 0xFF, distance mm high, distance mm low, (0xFF + high + low) & 0xFF. Distance is from
+// the sensor down to the water, in cm - what the Daffodil sent as measuredHeight.
+#define TANK_BAUD 9600
+#define TANK_STALE_MS 5000   // no valid frame for this long: no reading
+uint8_t tankFrame[4];
+uint8_t tankFrameIndex = 0;
+float tankCm = NAN;
+uint32_t tankLastMs = 0, tankFrames = 0, tankBadFrames = 0;
+
+void setupTank() {
+  Serial1.setRxBufferSize(1024);  // readDo() can block for 1 s; frames keep arriving meanwhile
+  Serial1.begin(TANK_BAUD, SERIAL_8N1, PIN_TANK_ULTRASONIC, -1);
+}
+
+void readTank() {
+  while (Serial1.available()) {
+    uint8_t b = Serial1.read();
+    if (tankFrameIndex == 0 && b != 0xFF) continue;  // hunt for the header
+    tankFrame[tankFrameIndex++] = b;
+    if (tankFrameIndex < 4) continue;
+    if (((tankFrame[0] + tankFrame[1] + tankFrame[2]) & 0xFF) == tankFrame[3]) {
+      tankCm = (((uint16_t)tankFrame[1] << 8) | tankFrame[2]) / 10.0f;
+      tankLastMs = millis();
+      tankFrames++;
+      tankFrameIndex = 0;
+    } else {  // synced on a data byte that was 0xFF: resync on the next 0xFF in this frame, if any
+      tankBadFrames++;
+      uint8_t keep = 0;
+      for (uint8_t i = 1; i < 4; i++) {
+        if (tankFrame[i] == 0xFF) { keep = 4 - i; memmove(tankFrame, tankFrame + i, keep); break; }
+      }
+      tankFrameIndex = keep;
+    }
+  }
+}
+
+bool tankFresh() { return tankLastMs && millis() - tankLastMs < TANK_STALE_MS; }
 
 // ---------------------------------------------------------------- temperatures
 OneWire waterWire(PIN_WATER_TEMP), boardWire(PIN_BOARD_TEMP);
@@ -792,26 +859,124 @@ uint32_t wifiLostMs = 0;
 bool wifiWasUp = false;
 String deviceName = "", deviceShortName = "";  // from Paula's SetDeviceName / SetDeviceShortName
 
-void startWifi() {
-  WiFi.disconnect(true);
+// The network to join: NVS "WIFIData" (ConfigWifiSTA, the same keys Chinampa and the factory use) when it names
+// a station network other than the Sump's, else SumpTrough with the fixed 192.168.4.50.
+String wifiSsid = WIFI_SSID, wifiPass = WIFI_PASSWORD, wifiHost = "chinampa-water";
+String apSsid = "ChinH2O", apPass = "";  // the board's own network: NVS softAPSSID / softAPPASS (set by the factory)
+bool apOn = false;
+uint32_t wifiJoinAtMs = 0;  // a join from the page, due at this time (0 = none)
+// the page's network list: WiFi.scanNetworks(async) started by an action, collected in loop()
+struct ScanNet { String ssid; int32_t rssi; bool lock; };
+ScanNet scanNets[20];
+int scanCount = 0;
+bool scanRunning = false;
+uint32_t scanDoneMs = 0;
+bool wifiOnSump() { return wifiSsid == WIFI_SSID; }
+
+void loadWifiSettings() {
+  Preferences w;
+  w.begin("WIFIData", true);
+  String ssid = w.isKey("ssid") ? w.getString("ssid", "") : "", pass = w.isKey("password") ? w.getString("password", "") : "";
+  String host = w.isKey("hostName") ? w.getString("hostName", "") : "";
+  bool station = w.isKey("stationmode") ? w.getBool("stationmode", false) : false;
+  w.end();
+  if (station && ssid.length()) { wifiSsid = ssid; wifiPass = pass; }
+  else { wifiSsid = WIFI_SSID; wifiPass = WIFI_PASSWORD; }
+  wifiHost = host.length() ? host : String("chinampa-water");
+  Preferences a;
+  a.begin("WIFIData", true);
+  String ap = a.isKey("softAPSSID") ? a.getString("softAPSSID", "") : "", app = a.isKey("softAPPASS") ? a.getString("softAPPASS", "") : "";
+  a.end();
+  apSsid = ap.length() ? ap : (wifiHost.length() ? wifiHost : String("ChinH2O"));
+  apPass = app.length() >= 8 ? app : String("");  // WPA2 needs 8 or more; shorter = open
+}
+
+void apStart() {
+  if (apOn) return;
+  WiFi.mode(WIFI_AP_STA);
+  WiFi.softAPConfig(AP_IP, AP_IP, AP_MASK);
+  WiFi.softAP(apSsid.c_str(), apPass.length() ? apPass.c_str() : nullptr);
+  apOn = true;
+  Serial.printf("WiFi: cannot join %s - opened the board's own network %s, page at http://192.168.50.1/\n", wifiSsid.c_str(), apSsid.c_str());
+}
+
+void apStop() {
+  if (!apOn) return;
+  WiFi.softAPdisconnect(true);
   WiFi.mode(WIFI_STA);
-  WiFi.setHostname("chinampa-water");
-  WiFi.config(MY_IP, GATEWAY_IP, SUBNET_MASK, GATEWAY_IP);
+  apOn = false;
+  Serial.println("WiFi: joined - the board's own network is closed again");
+}
+
+void startWifi() {
+  WiFi.disconnect(false);
+  WiFi.mode(apOn ? WIFI_AP_STA : WIFI_STA);
+  WiFi.setHostname(wifiHost.c_str());
+  if (wifiOnSump()) WiFi.config(MY_IP, GATEWAY_IP, SUBNET_MASK, GATEWAY_IP);
+  else WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE);  // DHCP
   WiFi.setAutoReconnect(true);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
+}
+
+// ConfigWifiSTA#<ssid>#<password>#<hostname>: saved and joined at once (no restart); from the page (later = true)
+// the join waits WIFI_JOIN_DELAY_MS so the page gets the answer first.
+String configWifiSta(const String &ssid, const String &pass, const String &host, bool later = false) {
+  if (!ssid.length()) return "Failure-ConfigWifiSTA-ConfigWifiSTA#<ssid>#<password>#<hostname>";
+  Preferences w;
+  w.begin("WIFIData", false);
+  w.putString("ssid", ssid);
+  w.putString("password", pass);
+  if (host.length()) w.putString("hostName", host);
+  w.putBool("stationmode", true);
+  w.end();
+  loadWifiSettings();
+  if (later) { wifiJoinAtMs = millis() + WIFI_JOIN_DELAY_MS; return "Ok-WiFi-" + ssid; }
+  startWifi();
+  wifiLostMs = millis();
+  return "Ok-ConfigWifiSTA-" + ssid + (wifiOnSump() ? " (the Sump: 192.168.4.50)" : " (DHCP: Status shows the address once joined)");
 }
 
 void checkWifi() {
   bool up = WiFi.status() == WL_CONNECTED;
   if (up != wifiWasUp) {
-    if (debug || up) Serial.println(up ? "WiFi: connected to " WIFI_SSID " as " + WiFi.localIP().toString() : String("WiFi: lost"));
+    if (debug || up) Serial.println(up ? "WiFi: connected to " + wifiSsid + " as " + WiFi.localIP().toString() : String("WiFi: lost"));
     wifiWasUp = up;
     wifiLostMs = millis();
   }
-  if (!up && millis() - wifiLostMs > WIFI_RETRY_MS) {
-    if (debug) Serial.println("WiFi: retrying");
+  static uint32_t lastTry = 0;
+  if (up) { apStop(); lastTry = millis(); }
+  else {
+    if (!apOn && millis() - wifiLostMs > WIFI_AP_AFTER_MS) apStart();
+    if (millis() - lastTry > (apOn ? WIFI_RETRY_WITH_AP_MS : WIFI_RETRY_MS)) {
+      if (debug) Serial.println("WiFi: retrying");
+      startWifi();
+      lastTry = millis();
+    }
+  }
+  if (wifiJoinAtMs && (int32_t)(millis() - wifiJoinAtMs) >= 0) {  // the page's join, after its answer went out
+    wifiJoinAtMs = 0;
     startWifi();
-    wifiLostMs = millis();
+    wifiLostMs = lastTry = millis();
+  }
+  if (scanRunning) {  // collect the page's scan
+    int n = WiFi.scanComplete();
+    if (n == WIFI_SCAN_FAILED) scanRunning = false;
+    else if (n >= 0) {
+      scanCount = 0;
+      for (int i = 0; i < n; i++) {  // strongest first, one line per name, hidden networks left out
+        String id = WiFi.SSID(i);
+        if (!id.length()) continue;
+        int k = 0;
+        while (k < scanCount && scanNets[k].ssid != id) k++;
+        if (k < scanCount) { if (WiFi.RSSI(i) > scanNets[k].rssi) scanNets[k].rssi = WiFi.RSSI(i); continue; }
+        if (scanCount < 20) scanNets[scanCount++] = ScanNet{ id, WiFi.RSSI(i), WiFi.encryptionType(i) != WIFI_AUTH_OPEN };
+      }
+      for (int i = 1; i < scanCount; i++)
+        for (int j = i; j > 0 && scanNets[j].rssi > scanNets[j - 1].rssi; j--) { ScanNet t = scanNets[j]; scanNets[j] = scanNets[j - 1]; scanNets[j - 1] = t; }
+      WiFi.scanDelete();
+      scanRunning = false;
+      scanDoneMs = millis();
+    }
   }
 }
 
@@ -837,6 +1002,8 @@ template <typename T> void putTime(T d, const char *key, uint32_t e) {
   else d[key] = nullptr;
 }
 
+void addFrontPanel(JsonDocument &d);  // further down, next to the displays and LEDs
+
 String stateJson() {
   JsonDocument d;
   d["device"] = "ChinampaWaterSensor";
@@ -849,6 +1016,22 @@ String stateJson() {
   d["rtc"] = rtcPresent;
   d["ads"] = adsPresent;
   d["rssi"] = WiFi.RSSI();
+  d["ssid"] = wifiSsid;
+  d["ip"] = WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : String("");
+  d["wifi_up"] = WiFi.status() == WL_CONNECTED;
+  d["on_sump"] = wifiOnSump();
+  d["host"] = wifiHost;
+  d["ap"] = apOn ? apSsid : String("");
+  JsonObject sc = d["wifi_scan"].to<JsonObject>();
+  sc["running"] = scanRunning;
+  if (scanDoneMs) sc["age_s"] = (millis() - scanDoneMs) / 1000; else sc["age_s"] = nullptr;
+  JsonArray nets = sc["nets"].to<JsonArray>();
+  for (int i = 0; i < scanCount; i++) {
+    JsonObject o = nets.add<JsonObject>();
+    o["ssid"] = scanNets[i].ssid;
+    o["rssi"] = scanNets[i].rssi;
+    o["lock"] = scanNets[i].lock;
+  }
   d["polls"] = pollCount;
   if (lastPolledMs) d["polled_age_s"] = (millis() - lastPolledMs) / 1000;
   else d["polled_age_s"] = nullptr;
@@ -863,6 +1046,10 @@ String stateJson() {
   putNum(d, "water_c", waterC, 2);
   d["water_c_source"] = waterSource;
   putNum(d, "j15_c", waterProbeC, 2);
+  // fish tank level: distance sensor -> water in cm (the FishTank Daffodil's measuredHeight); null = no reading
+  putNum(d, "tank_cm", tankFresh() ? tankCm : NAN, 1);
+  d["tank_ok"] = tankFresh();
+  if (tankLastMs) d["tank_age_s"] = (millis() - tankLastMs) / 1000; else d["tank_age_s"] = nullptr;
   JsonObject c = d["ph_cal"].to<JsonObject>();
   c["points"] = cal.points;
   putNum(c, "e7_mv", cal.e7Mv, 2);
@@ -937,6 +1124,7 @@ String stateJson() {
   }
 
   putNum(d, "board_c", boardC, 1);
+  addFrontPanel(d);
   JsonObject act = d["action"].to<JsonObject>();
   act["id"] = lastActionId;
   act["ok"] = lastActionOk;
@@ -971,6 +1159,12 @@ String runAction(const WebActionRequest &a) {
   if (a.what == "doreadsettings") { doReadSettings(); return doSalinity >= 0 ? "Ok-DO-settings read from the probe" : "Failure-DO-the probe did not answer"; }
   if (a.what == "settime") return setClock(a.dt) ? "Ok-SetTime-clock set to " + nowText() : String("Failure-SetTime-not a valid date and time");
   if (a.what == "restart") { restartAtMs = millis() + 1500; return "Ok-Restart-restarting: reload the page in 10 s"; }
+  if (a.what == "wifiscan") {
+    if (!scanRunning) { WiFi.scanNetworks(true); scanRunning = true; }
+    return "Ok-WiFi-scanning";
+  }
+  if (a.what == "wifijoin") return configWifiSta(a.ssid, a.pass, "", true);
+  if (a.what == "wifisump") return configWifiSta(WIFI_SSID, WIFI_PASSWORD, "", true);
   return "Failure-action-unknown action " + a.what;
 }
 
@@ -1035,7 +1229,8 @@ void setupWeb() {
     xSemaphoreTake(webLock, portMAX_DELAY);
     if (!actionQueued) {
       id = ++actionSeq;
-      queuedAction = WebActionRequest{ id, what, postArg(r, "b"), postArg(r, "t"), postArg(r, "force"), postArg(r, "point"), postArg(r, "v"), postArg(r, "dt"), postArg(r, "correct") };
+      queuedAction = WebActionRequest{ id, what, postArg(r, "b"), postArg(r, "t"), postArg(r, "force"), postArg(r, "point"), postArg(r, "v"), postArg(r, "dt"), postArg(r, "correct"),
+                                       postArg(r, "ssid"), postArg(r, "pass") };
       actionQueued = true;
     }
     xSemaphoreGive(webLock);
@@ -1048,7 +1243,13 @@ void setupWeb() {
 
 // ---------------------------------------------------------------- displays (as Chinampa2SensorBoard)
 struct DisplaySlot { uint8_t i2cAddress, firstCom; };
-const DisplaySlot slots[6] = { { 0x72, 0 }, { 0x72, 4 }, { 0x70, 0 }, { 0x70, 4 }, { 0x71, 0 }, { 0x71, 4 } };  // DS1 DS2 DS3 DS4 DS7 DS8
+// The front panel is printed per sensor (as built, 2026-12-16): top row 0x70, middle 0x71, bottom 0x72; within a
+// chip COM0-3 is the left display and COM4-7 the right one.
+//   top     TDS  (not fitted) | DO
+//   middle  EC   (not fitted) | pH
+//   bottom  ORP  (not fitted) | water temperature
+//                               pH          water C      DO mg/L      TDS          ORP          EC
+const DisplaySlot slots[6] = { { 0x71, 4 }, { 0x72, 4 }, { 0x70, 4 }, { 0x70, 0 }, { 0x72, 0 }, { 0x71, 0 } };
 const uint8_t chipAddresses[3] = { 0x70, 0x71, 0x72 };
 bool chipPresent[3] = { false, false, false };
 uint8_t displayRam[3][8];
@@ -1141,44 +1342,86 @@ void showValue(int slot, float v, int decimals) {
   showText(slot, b);
 }
 
-// DS1 pH, DS2 water C, DS3 DO mg/L, DS4 DO saturation %, DS7 network, DS8 state
+// Only the right column is used: DO mg/L, pH, water C. The left column (TDS, EC, ORP: not fitted) stays dark.
+// Network, calibration state and clock are on the LEDs and the page. A pH problem shows on the pH display
+// itself: noPr (nothing on J9) or Err (no ADC / amplifier at a rail).
 void updateDisplays() {
   bool label = (millis() % LABEL_EVERY_MS) < LABEL_MS;
+  showText(3, ""); showText(4, ""); showText(5, "");
   if (label) {
-    showText(0, "PH"); showText(1, "t"); showText(2, "do"); showText(3, "SAt"); showText(4, "nEt"); showText(5, "StAt");
+    showText(0, "PH"); showText(1, "t"); showText(2, "do");
   } else {
-    showValue(0, ph, 2);
+    if (adsPresent && !isnan(phMv) && !phRailFault() && phNoProbe()) showText(0, "noPr");
+    else if (phFault()) showText(0, "Err");
+    else showValue(0, ph, 2);
     showValue(1, waterC, 1);
     showValue(2, doFresh() ? doMgL : NAN, 2);
-    showValue(3, doFresh() ? doSatPct : NAN, 0);
-    showText(4, WiFi.status() == WL_CONNECTED ? "IP50" : "noIP");
-    char b[8];
-    if (phPlanCount || pendingCount) { snprintf(b, sizeof(b), "CAL%u", pendingCount); showText(5, b); }
-    else if (doSessionActive()) showText(5, "doCA");
-    else if (adsPresent && !isnan(phMv) && !phRailFault() && phNoProbe()) showText(5, "noPr");
-    else if (phFault()) showText(5, "Err");
-    else if (cal.points == 0) showText(5, "UnCA");
-    else showText(5, "Good");
   }
   flushDisplays();
 }
 
 // ---------------------------------------------------------------- LEDs
 Adafruit_NeoPixel leds(NUM_LEDS, PIN_LEDS, NEO_GRB + NEO_KHZ800);
+// What each LED should show, worked out once: the LEDs and the page (/api/state "leds") use the same answer.
+// The rule (Ari, 2026-12-16): green = a reading and it is good, yellow = a reading, borderline, red = a reading and
+// it is bad, cyan = NO reading (sensor missing, not answering, no probe). Off = not fitted / nothing to say.
+// LED1 is top left, LED2 top right, LED3 middle left ... (the chain order, the front's reading order):
+//   LED1 TDS, LED3 EC, LED5 ORP: not fitted, off
+//   LED2 DO:    green >= 5 mg/L, yellow 3-5, red below 3; cyan no reading
+//   LED4 pH:    green 6.8-7.2, yellow 6.5-6.8 and 7.2-8.5, red outside 6.5-8.5; cyan no probe / fault / no ADC
+//   LED6 water: green 20-30 C, yellow 16-20 and 30-32, red outside; cyan no sensor (25 C assumed)
+//   WATER LEVEL group, LED7 top left, LED8 top right, LED9 bottom left, LED10 bottom right:
+//     LED7 level sensor (green reading, cyan none), LED8 WiFi (green joined / red not),
+//     LED9 read by Chinampa in the last 2 min (blue / off), LED10 calibration open (blue), clock not set (yellow)
+// LedColor (off/green/yellow/red/blue) is in SketchTypes.h
+const char *LED_COLOR_NAMES[] = { "off", "green", "yellow", "red", "blue", "cyan" };
+uint8_t ledState[NUM_LEDS];
+
+LedColor band(float v, float greenLo, float greenHi, float yellowLo, float yellowHi) {
+  if (isnan(v)) return LED_CYAN;  // no reading
+  if (v >= greenLo && v <= greenHi) return LED_GREEN;
+  if (v >= yellowLo && v <= yellowHi) return LED_YELLOW;
+  return LED_RED;
+}
+
+void computeLeds() {
+  for (int i = 0; i < NUM_LEDS; i++) ledState[i] = LED_OFF;
+  ledState[1] = doFresh() ? band(doMgL, LED_DO_GREEN_MGL, 1000, LED_DO_YELLOW_MGL, 1000) : LED_CYAN;
+  ledState[3] = phFault() ? LED_CYAN : band(ph, LED_PH_GREEN_LO, LED_PH_GREEN_HI, LED_PH_YELLOW_LO, LED_PH_YELLOW_HI);
+  ledState[5] = strcmp(waterSource, "default") == 0 ? LED_CYAN : band(waterC, LED_T_GREEN_LO, LED_T_GREEN_HI, LED_T_YELLOW_LO, LED_T_YELLOW_HI);
+  ledState[6] = tankFresh() ? LED_GREEN : LED_CYAN;
+  ledState[7] = WiFi.status() == WL_CONNECTED ? LED_GREEN : LED_RED;
+  ledState[8] = lastPolledMs && millis() - lastPolledMs < POLLED_RECENTLY_MS ? LED_BLUE : LED_OFF;
+  ledState[9] = (phPlanCount || pendingCount || doSessionActive()) ? LED_BLUE : (timeValid ? LED_OFF : LED_YELLOW);
+}
+
 void updateLeds() {
-  const uint32_t red = leds.Color(30, 0, 0), green = leds.Color(0, 30, 0), blue = leds.Color(0, 0, 30), yellow = leds.Color(25, 18, 0), off = 0;
-  leds.setPixelColor(0, WiFi.status() == WL_CONNECTED ? green : red);                       // 0 on the Sump's WiFi
-  leds.setPixelColor(1, lastPolledMs && millis() - lastPolledMs < POLLED_RECENTLY_MS ? blue : off);  // 1 Chinampa read us lately
-  leds.setPixelColor(2, phFault() ? red : (cal.points == 0 ? yellow : green));            // 2 pH signal / calibrated
-  float age = calAgeDays();
-  leds.setPixelColor(3, cal.points == 0 ? red : (!isnan(age) && age > 35 ? yellow : green));  // 3 pH calibration age (monthly)
-  leds.setPixelColor(4, doFresh() ? green : red);                                          // 4 DO probe answering
-  leds.setPixelColor(5, strcmp(waterSource, "default") == 0 ? red : (strcmp(waterSource, "j15") == 0 ? green : blue));  // 5 temperature source
-  leds.setPixelColor(6, timeValid ? green : yellow);                                       // 6 clock set
-  leds.setPixelColor(7, (phPlanCount || pendingCount || doSessionActive()) ? blue : off);  // 7 calibration in progress
-  leds.setPixelColor(8, off);
-  leds.setPixelColor(9, off);
+  // Build 1's LED footprint lost its nets after routing: the copper puts VDD on the data line and DOUT on 5 V, so
+  // on that board these never light (the page shows them instead). Fixed boards light as the page does.
+  const uint32_t rgb[] = { 0, leds.Color(0, 30, 0), leds.Color(25, 18, 0), leds.Color(30, 0, 0), leds.Color(0, 0, 30), leds.Color(0, 22, 22) };
+  computeLeds();
+  for (int i = 0; i < NUM_LEDS; i++) leds.setPixelColor(i, rgb[ledState[i]]);
   leds.show();
+}
+
+// The front panel for the page, so it can draw the board as it is now: "segments" = the 4 digit bytes of each
+// display (bit 0 = a ... bit 6 = g, bit 7 = dp) in the front's reading order (TDS, DO, EC, pH, ORP, temperature),
+// "leds" = LED1-LED10's colours, "led_limits" = the bands behind them.
+void addFrontPanel(JsonDocument &d) {
+  computeLeds();
+  JsonArray seg = d["segments"].to<JsonArray>();
+  for (int row = 0; row < 3; row++)          // chips 0x70, 0x71, 0x72 = top, middle, bottom rows
+    for (int com = 0; com < 8; com++) seg.add(displayRam[row][com]);  // COM0-3 left display, COM4-7 right
+  JsonArray l = d["leds"].to<JsonArray>();
+  for (int i = 0; i < NUM_LEDS; i++) l.add(LED_COLOR_NAMES[ledState[i]]);
+  JsonObject lim = d["led_limits"].to<JsonObject>();
+  lim["do_green_mgl"] = LED_DO_GREEN_MGL;
+  lim["do_yellow_mgl"] = LED_DO_YELLOW_MGL;
+  JsonArray a;
+  a = lim["ph_green"].to<JsonArray>(); a.add(LED_PH_GREEN_LO); a.add(LED_PH_GREEN_HI);
+  a = lim["ph_yellow"].to<JsonArray>(); a.add(LED_PH_YELLOW_LO); a.add(LED_PH_YELLOW_HI);
+  a = lim["t_green"].to<JsonArray>(); a.add(LED_T_GREEN_LO); a.add(LED_T_GREEN_HI);
+  a = lim["t_yellow"].to<JsonArray>(); a.add(LED_T_YELLOW_LO); a.add(LED_T_YELLOW_HI);
 }
 
 // ---------------------------------------------------------------- serial commands
@@ -1199,9 +1442,9 @@ void printStatus() {
   Serial.printf("ChinampaWaterSensor firmware %d, up %lu s, last reset: %s\n", FIRMWARE_VERSION, millis() / 1000, resetReasonText());
   Serial.printf("clock: %s\n", timeValid ? nowText().c_str() : (rtcPresent ? "NOT SET (SetTime)" : "no RTC found, NOT SET (SetTime)"));
   if (WiFi.status() == WL_CONNECTED)
-    Serial.printf("WiFi: %s as %s, RSSI %d dBm, read %lu times, last %s\n", WIFI_SSID, WiFi.localIP().toString().c_str(), WiFi.RSSI(), (unsigned long)pollCount,
+    Serial.printf("WiFi: %s as %s, RSSI %d dBm, read %lu times, last %s\n", wifiSsid.c_str(), WiFi.localIP().toString().c_str(), WiFi.RSSI(), (unsigned long)pollCount,
                   lastPolledMs ? (String((millis() - lastPolledMs) / 1000) + " s ago").c_str() : "never");
-  else Serial.printf("WiFi: not connected to %s\n", WIFI_SSID);
+  else Serial.printf("WiFi: not connected to %s\n", wifiSsid.c_str());
   if (!adsPresent) Serial.println("pH: ADS1115 at 0x48 NOT FOUND");
   else Serial.printf("pH: %.2f (%s), %.2f mV, %s (range %.2f mV over 30 s), at %.2f C from %s\n", ph, phStatus(), phMv, phStable() ? "stable" : "settling", mvRange(), waterC, waterSource);
   Serial.printf("pH calibration: %u point(s), E7 %.2f mV, slope %.2f mV/pH at 25 C = %.1f%%, date %s, age %.1f days\n", cal.points, cal.e7Mv, cal.slope25, slopePct(),
@@ -1213,6 +1456,8 @@ void printStatus() {
   Serial.printf("DO settings: salinity %d ppt, air pressure %.2f kPa; 100%% point %s, zero point %s\n", doSalinity, doPressureKpa,
                 doCalAirDone ? (doCalAirWhen ? timeText(doCalAirWhen).c_str() : "done (no date)") : "never", doCalZeroDone ? (doCalZeroWhen ? timeText(doCalZeroWhen).c_str() : "done (no date)") : "never");
   Serial.printf("temperatures: J15 probe %.2f C, board %.2f C\n", waterProbeC, boardC);
+  if (tankFresh()) Serial.printf("tank level: %.1f cm to the water (%lu frames, %lu bad)\n", tankCm, (unsigned long)tankFrames, (unsigned long)tankBadFrames);
+  else Serial.printf("tank level: no reading (%lu frames, %lu bad): A02YYUW TX on J5 E33, power on J15 V33/GND?\n", (unsigned long)tankFrames, (unsigned long)tankBadFrames);
 }
 
 // ---- PaulaDeployer / factory (as Chinampa and Daffodil): the same NVS namespaces and keys as
@@ -1302,6 +1547,7 @@ void printHelp() {
   Serial.println("SetTime#YYYY-MM-DD HH:MM:SS (local time)");
   Serial.println("pH calibration: CalPh#<buffer pH>[#<buffer temperature C>][#force] for each buffer (1-3), then CalSave | CalClear | CalReset");
   Serial.println("DO probe: DoRead | DoSalinity#<ppt> (0 for fresh water) | DoPressure#<kPa> | DoGetSettings | DoCalibrate#air|zero[#force] | DoFind (search every baud rate)");
+  Serial.println("WiFi: ConfigWifiSTA#<ssid>#<password>#<hostname> (another network, DHCP) | ConfigWifiSTA#SumpTrough## (back to the Sump, 192.168.4.50)");
   Serial.println("Web: http://192.168.4.50/ (page with the calibration wizards), /api/state (JSON)");
 }
 
@@ -1379,6 +1625,8 @@ void handleCommand(String line) {
     nvsPutString("DeviceSenInf", "deviceshortname", field(line, 1));
     loadDeviceNames();
     Serial.println("Ok-SetDeviceShortName");
+  } else if (c.equalsIgnoreCase("ConfigWifiSTA")) {
+    Serial.println(configWifiSta(field(line, 1), field(line, 2), field(line, 3)));
   } else if (c.equalsIgnoreCase("SetTimezone")) {
     Serial.println("Ok-SetTimezone (this board keeps local wall time; nothing to change)");
   } else if (c.equalsIgnoreCase("Help")) {
@@ -1403,6 +1651,7 @@ void setup() {
   pinMode(RS485_DERE, OUTPUT);
   digitalWrite(RS485_DERE, LOW);
   Serial2.begin(DO_BAUD, SERIAL_8N1, RS485_RX, RS485_TX);
+  setupTank();
 
   Wire.begin(I2C_SDA, I2C_SCL);
   setupClock();
@@ -1420,6 +1669,7 @@ void setup() {
   waterTemp.setWaitForConversion(false);
   boardTemp.setWaitForConversion(false);
 
+  loadWifiSettings();
   startWifi();
   setupWeb();
 
@@ -1444,6 +1694,7 @@ void loop() {
   samplePh();
   updatePh();
   readTemperatures();
+  readTank();
   readDo();  // blocks up to 1 s if the probe does not answer
   if (doSessionUntilMs && !doSessionActive()) doSessionStop();  // a forgotten DO calibration closes itself after 20 min
   static uint32_t lastDisplay = 0, lastDebug = 0;
