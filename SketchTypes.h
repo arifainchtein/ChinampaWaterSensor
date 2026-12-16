@@ -1,0 +1,10 @@
+// Types used by ChinampaWaterSensor.ino's functions. In a header because the Arduino builder puts its generated
+// function prototypes above the sketch's own types.
+#pragma once
+#include <Arduino.h>
+
+// the fit of the pending pH calibration points (calFit())
+struct CalFit { bool ok; String msg; float e7, s25, pct, worstPh; };
+
+// a button press on the page, queued by the web task for loop() (runAction())
+struct WebActionRequest { uint32_t id; String what, b, t, force, point, v, dt, correct; };
