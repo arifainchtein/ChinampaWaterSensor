@@ -32,19 +32,20 @@ hr { border:0; border-top:1px solid var(--line); margin:14px 0; }
 .pill { border-radius:999px; padding:6px 14px; font-size:15px; font-weight:600; color:#fff; background:var(--grey); white-space:nowrap; }
 .pill.blue { background:var(--blue); } .pill.green { background:var(--green); } .pill.red { background:var(--red); }
 .pill.amber { background:var(--amber); color:#212529; } .pill.off { background:#e9ecef; color:#495057; }
-.front { display:flex; flex-wrap:wrap; gap:16px; padding:12px; align-items:flex-start; }
-.front svg { width:100%; max-width:520px; height:auto; flex:1 1 320px; border-radius:6px; }
-.front .legend { flex:1 1 280px; font-size:14px; }
-.legend .lr { display:flex; gap:8px; align-items:flex-start; padding:5px 0; border-bottom:1px solid var(--line); }
-.legend .lr:last-child { border-bottom:0; }
-.legend .dot { width:14px; height:14px; border-radius:50%; flex:0 0 14px; margin-top:2px; border:1px solid #adb5bd; background:#f1f3f5; }
-.legend .dot.green { background:#22c55e; border-color:#15803d; } .legend .dot.yellow { background:#facc15; border-color:#a16207; }
-.legend .dot.red { background:#ef4444; border-color:#991b1b; } .legend .dot.blue { background:#3b82f6; border-color:#1d4ed8; }
-.legend .dot.cyan { background:#22d3ee; border-color:#0e7490; }
-.legend .rule { font-size:13px; padding:4px 0 8px 0; border-bottom:1px solid var(--line); }
-.legend .rule .dot { display:inline-block; vertical-align:-2px; margin:0 3px 0 8px; }
-.legend b { white-space:nowrap; } .legend .why { color:var(--grey); }
-.legend .note { color:var(--grey); font-size:13px; margin-top:8px; }
+.front { display:flex; flex-wrap:wrap; gap:16px; padding:12px; align-items:center; }
+.front svg { width:100%; max-width:460px; height:auto; flex:1 1 300px; border-radius:6px; }
+.front .legend { flex:1 1 240px; }
+/* the LEDs as Gloria shows hers: a dot, the name, a small state word; a sentence only for one that needs a look */
+.leds { display:grid; grid-template-columns:repeat(4, minmax(56px, 1fr)); gap:10px 4px; text-align:center; }
+.leds .cell { cursor:default; }
+.leds .dot { width:18px; height:18px; border-radius:50%; margin:0 auto 3px auto; border:1px solid #ced4da; background:#e9ecef; }
+.leds .dot.green { background:#2ecc40; border-color:#25a233; } .leds .dot.yellow { background:#ffd21f; border-color:#c9a400; }
+.leds .dot.red { background:#ff3b30; border-color:#c92a20; } .leds .dot.blue { background:#2f7bff; border-color:#1f5fd0; }
+.leds .dot.cyan { background:#22d3ee; border-color:#0e9db3; }
+.leds .nm { font-size:12px; font-weight:700; line-height:1.2; } .leds .st { font-size:10.5px; color:var(--grey); line-height:1.2; }
+.ledwhy { font-size:13px; text-align:center; margin-top:10px; line-height:1.4; }
+.ledwhy .yellow { color:#a07800; } .ledwhy .red { color:var(--red); } .ledwhy .cyan { color:#0e8aa0; }
+.front .note { color:var(--grey); font-size:12px; text-align:center; margin-top:10px; }
 .pcb { fill:#3f4030; } .silk { fill:#f4f4f0; font-family:system-ui,sans-serif; text-anchor:middle; dominant-baseline:middle; }
 .dsp { fill:#141414; } .sg { fill:#2e1210; } .sg.on { fill:#ff4433; }
 .ldb { fill:#f2f2f2; stroke:#bdbdbd; stroke-width:0.2; } .ld { fill:#dcdcdc; }
@@ -286,7 +287,7 @@ ol.steps { margin:4px 0 8px 0; padding-left:20px; font-size:15px; } ol.steps li 
 
   <!-- ================================================================ main cards -->
   <div class="card" style="margin-bottom:12px"><div class="hd"><span>The board</span></div>
-    <div class="front"><svg id="board" viewBox="25 26 130 169" role="img" aria-label="The sensor board's front: displays and LEDs as they are now"></svg>
+    <div class="front"><svg id="board" viewBox="25 80 130 85" role="img" aria-label="The sensor board's front: displays and LEDs as they are now"></svg>
       <div class="legend" id="legend"></div></div></div>
   <div class="grid">
     <div class="card"><div class="hd"><span>pH</span><a class="open" data-panel="p-ph" title="Calibrate"><i class="fas fa-cog"></i></a></div>
@@ -309,19 +310,21 @@ ol.steps { margin:4px 0 8px 0; padding-left:20px; font-size:15px; } ol.steps li 
 <script>
 // ---- the board's front, drawn from the PCB (mm, as in KiCad): displays, LEDs, silkscreen, terminals
 var PANEL_DISPLAYS = [[61.2, 74.5], [102.4, 74.5], [61.2, 113.8], [102.4, 113.8], [61.2, 153.1], [102.4, 153.1]];  // TDS DO EC pH ORP temp
-var PANEL_LABELS = [['TDS', 60.6, 63.5], ['DO', 102.6, 63.5], ['EC', 60.6, 103.5], ['PH', 102.6, 103.5], ['ORP', 60.6, 143.5], ['TEMP', 103, 143.5]];
+// Build 1 as it works, not as printed: the top row (TDS, DO) has a dead driver chip, so it is not drawn; DO is on the
+// ORP display (bottom left), so that label reads DO and the DO LED is LED5.
+var PANEL_SHOWN = [false, false, true, true, true, true];  // displays in reading order: TDS DO EC pH ORP->DO temp
+var PANEL_LABELS = [['TDS', 60.6, 63.5], ['DO', 102.6, 63.5], ['EC', 60.6, 103.5], ['PH', 102.6, 103.5], ['DO', 60.6, 143.5], ['TEMP', 103, 143.5]];
+var LED_SHOWN = [false, false, true, true, true, true, true, true, true, true];
 var PANEL_LEDS = [[60, 56], [103, 56], [60, 96], [103, 96], [60, 136], [103, 136], [132.5, 102.4], [141, 102.4], [132.5, 111.4], [141, 111.4]];
-var LED_ROLE = ['TDS', 'DO', 'EC', 'pH', 'ORP', 'Water temperature', 'Tank level sensor', 'WiFi', 'Read by Chinampa', 'Calibration / clock'];
+var LED_ROLE = ['TDS', 'DO (top)', 'EC', 'pH', 'DO', 'Water temperature', 'Tank level sensor', 'WiFi', 'Read by Chinampa', 'Calibration / clock'];
 function buildBoard() {
   var h = [];
   h.push('<defs><filter id="glow" x="-1" y="-1" width="3" height="3"><feGaussianBlur stdDeviation="1.1"/></filter></defs>');
-  h.push('<rect class="pcb" x="25" y="26" width="130" height="169" rx="1.5"/>');
-  h.push('<rect x="125" y="27.8" width="18.4" height="24.6" rx="0.6" fill="#d9d9d9" stroke="#9e9e9e" stroke-width="0.3"/><text class="silk" x="134.2" y="40" font-size="2.6" style="fill:#555">ESP32</text>');
-  h.push('<rect x="56.5" y="30.5" width="4" height="4" fill="#cfcfcf"/><text class="silk" x="58.5" y="39" font-size="2.2">Reset</text>');
-  h.push('<text class="silk" x="79.6" y="95.4" font-size="1.5">Chinampa Sensor Board</text><text class="silk" x="79.6" y="97.3" font-size="1.5">Build 1</text>');
+  h.push('<rect class="pcb" x="25" y="80" width="130" height="85" rx="2"/>');
   h.push('<text class="silk" x="136.7" y="87" font-size="5.4">WATER</text><text class="silk" x="136.7" y="93.3" font-size="5.4">LEVEL</text>');
-  PANEL_LABELS.forEach(function(l) { h.push('<text class="silk" x="' + l[1] + '" y="' + l[2] + '" font-size="6.2">' + l[0] + '</text>'); });
+  PANEL_LABELS.forEach(function(l, i) { if (PANEL_SHOWN[i]) h.push('<text class="silk" x="' + l[1] + '" y="' + l[2] + '" font-size="6.2">' + l[0] + '</text>'); });
   PANEL_DISPLAYS.forEach(function(p, i) {
+    if (!PANEL_SHOWN[i]) return;
     h.push('<rect class="dsp" x="' + (p[0] - 14.7) + '" y="' + (p[1] - 6.75) + '" width="29.4" height="13.5" rx="0.4"/>');
     for (var dg = 0; dg < 4; dg++) {
       var x = p[0] - 14.7 + 2.2 + dg * 7.0, y = p[1] - 4.5, w = 4.4, hh = 9, t = 0.95, half = hh / 2;
@@ -334,17 +337,9 @@ function buildBoard() {
     }
   });
   PANEL_LEDS.forEach(function(p, i) {
+    if (!LED_SHOWN[i]) return;
     h.push('<g><title>LED' + (i + 1) + ': ' + LED_ROLE[i] + '</title><circle id="lg' + i + '" cx="' + p[0] + '" cy="' + p[1] + '" r="3.6" filter="url(#glow)" opacity="0"/>' +
            '<rect class="ldb" x="' + (p[0] - 2.5) + '" y="' + (p[1] - 2.5) + '" width="5" height="5" rx="0.4"/><circle class="ld" id="ld' + i + '" cx="' + p[0] + '" cy="' + p[1] + '" r="1.7"/></g>');
-  });
-  // terminals along the bottom edge, as printed
-  [[28.6, 2], [40.3, 2], [52.5, 2], [64.4, 2], [76, 3], [134.05, 2], [146.25, 2]].forEach(function(t) {
-    h.push('<rect class="term" x="' + (t[0] - 2.6) + '" y="186.5" width="' + (t[1] * 5 + 0.2) + '" height="7.5" rx="0.4"/>');
-    for (var k = 0; k < t[1]; k++) h.push('<circle class="hole" cx="' + (t[0] - 0.1 + k * 5) + '" cy="190.5" r="1.7"/>');
-  });
-  [['Tank Level', 36.5, 178.6, 2.2], ['V50 GND  T25 E33', 37.1, 182.6, 1.9], ['Flow Sensors', 61.5, 177.6, 2.1], ['Sump  Fish', 61.5, 180.2, 2.1],
-   ['GND V50   32 18', 60, 182.6, 1.9], ['Water Temp', 82, 179, 2.2], ['19 V33 GND', 81, 182.6, 1.9], ['B   A   VCC GND', 143.5, 182.4, 2.1]].forEach(function(l) {
-    h.push('<text class="silk" x="' + l[1] + '" y="' + l[2] + '" font-size="' + l[3] + '">' + l[0] + '</text>');
   });
   $('board').innerHTML = h.join('');
 }
@@ -353,6 +348,7 @@ function renderBoard(s) {
   if (!$('ld0')) buildBoard();
   var seg = s.segments || [];
   for (var i = 0; i < 6; i++) {
+    if (!PANEL_SHOWN[i]) continue;
     var base = Math.floor(i / 2) * 8 + (i % 2) * 4;  // rows top/middle/bottom; COM0-3 left, COM4-7 right
     for (var dg = 0; dg < 4; dg++) {
       var b = seg[base + dg] || 0;
@@ -361,34 +357,46 @@ function renderBoard(s) {
   }
   var leds = s.leds || [];
   for (var j = 0; j < 10; j++) {
+    if (!LED_SHOWN[j]) continue;
     var c = leds[j] || 'off';
     $('ld' + j).setAttribute('class', 'ld ' + c);
     $('lg' + j).setAttribute('fill', LED_GLOW[c] || 'none');
     $('lg' + j).setAttribute('opacity', LED_GLOW[c] ? '0.9' : '0');
   }
   var L = s.led_limits || {}, rng = function(a) { return a ? num(a[0], 1) + '-' + num(a[1], 1) : '?'; };
-  var why0 = s.fish_name ? ' (' + s.fish_name + ')' : '';
-  var why = [
-    'not fitted',
-    'green ' + num(L.do_green_mgl, 0) + ' mg/L or more · yellow ' + num(L.do_yellow_mgl, 0) + '-' + num(L.do_green_mgl, 0) + ' · red below ' + num(L.do_yellow_mgl, 0) + why0 + ' · cyan: probe not answering',
-    'not fitted',
-    'green ' + rng(L.ph_green) + ' · yellow ' + rng(L.ph_yellow) + ' · red outside · cyan: no probe or no signal',
-    'not fitted',
-    'green ' + rng(L.t_green) + ' °C · yellow ' + rng(L.t_yellow) + ' · red outside' + why0 + ' · cyan: no sensor (25 °C assumed)',
-    s.tank_fitted ? 'green: readings arriving · cyan: none' : 'not read by this board (the FishTank Daffodil has it for now)',
-    'green: on the WiFi (' + esc(s.ssid || 'SumpTrough') + ') · red: not connected',
-    'blue: Chinampa read this board in the last 2 min',
-    'blue: a calibration is open · yellow: clock not set'];
-  var now = [null, s.do_ok ? num(s.do_mgl, 2) + ' mg/L' : 'no reading', null, s.ph === null ? (s.ph_status === 'no_probe' ? 'no probe' : 'no reading') : 'pH ' + num(s.ph, 2), null,
-             num(s.water_c, 1) + ' °C', !s.tank_fitted ? null : s.tank_ok ? num(s.tank_cm, 1) + ' cm' : 'no reading', null, null, null];
-  var h = ['<div class="rule">Colours:<span class="dot green"></span>good<span class="dot yellow"></span>borderline' +
-           '<span class="dot red"></span>bad<span class="dot cyan"></span>no reading</div>'];
-  for (var n = 0; n < 10; n++) {
-    h.push('<div class="lr"><span class="dot ' + (leds[n] || 'off') + '"></span><div><b>LED' + (n + 1) + ' · ' + LED_ROLE[n] + '</b>' +
-           (now[n] ? ' · ' + esc(now[n]) : '') + '<br><span class="why">' + esc(why[n]) + '</span></div></div>');
+  var fishN = s.fish_name || 'the fish';
+  // per LED: short name, the small state word, the colour rule (tooltip), and what a non-green colour means
+  var info = [
+    null, null,
+    ['EC', 'no probe', 'EC probe not fitted yet', {}],
+    ['pH', s.ph === null ? (s.ph_status === 'no_probe' ? 'no probe' : 'no signal') : num(s.ph, 2),
+     'green ' + rng(L.ph_green) + ' · yellow ' + rng(L.ph_yellow) + ' · red outside · cyan no probe',
+     {yellow: 'pH ' + num(s.ph, 2) + ' is outside the target ' + rng(L.ph_green), red: 'pH ' + num(s.ph, 2) + ' is outside ' + rng(L.ph_yellow),
+      cyan: 'no pH probe, or no signal from it'}],
+    ['DO', s.do_ok ? num(s.do_mgl, 1) + ' mg/L' : 'no reading',
+     'green ' + num(L.do_green_mgl, 0) + '+ mg/L · yellow ' + num(L.do_yellow_mgl, 0) + '-' + num(L.do_green_mgl, 0) + ' · red below · cyan no reading (' + fishN + ')',
+     {yellow: 'DO ' + num(s.do_mgl, 1) + ' mg/L is low for ' + fishN + ' (wants ' + num(L.do_green_mgl, 0) + '+)', red: 'DO ' + num(s.do_mgl, 1) + ' mg/L is too low for ' + fishN,
+      cyan: 'the DO probe is not answering'}],
+    ['Water', s.water_c_source === 'default' ? 'no sensor' : num(s.water_c, 1) + ' °C',
+     'green ' + rng(L.t_green) + ' °C · yellow ' + rng(L.t_yellow) + ' · red outside · cyan no sensor (' + fishN + ')',
+     {yellow: num(s.water_c, 1) + ' °C is outside the best ' + rng(L.t_green) + ' °C for ' + fishN, red: num(s.water_c, 1) + ' °C is bad for ' + fishN,
+      cyan: 'no temperature sensor: 25 °C assumed'}],
+    ['Level', s.tank_fitted ? (s.tank_ok ? num(s.tank_cm, 0) + ' cm' : 'none') : 'Daffodil', s.tank_fitted ? 'green readings · cyan none' : 'the FishTank Daffodil reads the tank for now',
+     {cyan: 'no reading from the tank level sensor'}],
+    ['WiFi', s.wifi_up ? (s.on_sump ? 'Sump' : 'office') : 'down', 'green on ' + (s.ssid || 'SumpTrough') + ' · red not connected',
+     {red: 'not connected to ' + (s.ssid || 'SumpTrough')}],
+    ['Chinampa', s.polled_age_s !== null && s.polled_age_s < 120 ? 'reading' : 'not lately', 'blue: Chinampa read this board in the last 2 min', {}],
+    ['Clock', s.time ? (s.ph_session || s.do_session ? 'calibrating' : 'set') : 'not set', 'blue a calibration is open · yellow clock not set',
+     {yellow: 'the clock is not set: open the settings (cog)'}]];
+  var h = ['<div class="leds">'], why = [];
+  for (var n = 2; n < 10; n++) {
+    var c = leds[n] || 'off', f = info[n];
+    h.push('<div class="cell" title="LED' + (n + 1) + ': ' + esc(f[2]) + '"><div class="dot ' + c + '"></div><div class="nm">' + f[0] + '</div><div class="st">' + esc(f[1]) + '</div></div>');
+    if (f[3][c]) why.push('<div class="' + c + '">' + f[0] + ' LED ' + c + ': ' + esc(f[3][c]) + '</div>');
   }
-  h.push('<div class="note">The drawing shows what the board shows right now: the displays digit for digit, and the colour each LED should be. ' +
-         'On this Build 1 board the LEDs are wired wrongly on the PCB and stay dark, so this is the place to see them.</div>');
+  h.push('</div>');
+  if (why.length) h.push('<div class="ledwhy">' + why.join('') + '</div>');
+  h.push('<div class="note">Build 1\'s LEDs stay dark (a PCB fault): they show here instead. Hover an LED for its colours.</div>');
   $('legend').innerHTML = h.join('');
 }
 

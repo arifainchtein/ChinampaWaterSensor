@@ -57,7 +57,7 @@
 //     display kept for the RS485 EC probe. Tank level switched off (TANK_LEVEL_FITTED): it stays on the FishTank
 //     Daffodil for now. MbRead / MbWrite for mapping new RS485 probes. The fish is a setting (silver perch, rainbow
 //     trout): it sets the water temperature and DO bands.
-// 6 = release 6 (2026-12-16): from here on FIRMWARE_VERSION is the factory's release number, kept in Version.h by
+// 6 = release 6 (2026-12-16): the IP address on the four working displays for 10 s each minute. From here on FIRMWARE_VERSION is the factory's release number, kept in Version.h by
 //     tools/next_version.sh (git post-commit hook) - it can no longer drift from the release (1-5 above were 1-4).
 //     The fish is a setting (silver perch, rainbow trout); MbRead / MbWrite.
 #include "Version.h"  // FIRMWARE_VERSION
@@ -173,6 +173,9 @@ String setFish(const String &key) {
 #define DISPLAY_EVERY_MS 250
 #define LABEL_EVERY_MS 20000       // every 20 s the displays show their names for 1.5 s
 #define LABEL_MS 1500
+#define IP_SHOW_EVERY_MS 60000     // once a minute the four working displays show the board's IP address
+#define IP_SHOW_AT_MS 45000        //   from 45 s to 55 s into each minute: clear of the labels at 0, 20 and 40 s
+#define IP_SHOW_MS 10000
 #define WATCHDOG_S 30
 
 bool debug = false;  // debug#1 / debug#0: running output. Off at every boot.
@@ -1415,15 +1418,30 @@ void showValue(int slot, float v, int decimals) {
   showText(slot, b);
 }
 
-// Shown: DO mg/L (on the ORP display), pH, water C (see slots). EC dark until the EC probe is in; TDS dark.
+// Shown: DO mg/L (on the ORP display), pH, water C (see slots). EC reads "nA" (label "EC") until the RS485 EC probe
+// is in; TDS dark (dead driver).
 // Network, calibration state and clock are on the LEDs and the page. A pH problem shows on the pH display
 // itself: noPr (nothing on J9) or Err (no ADC / amplifier at a rail).
 void updateDisplays() {
   bool label = (millis() % LABEL_EVERY_MS) < LABEL_MS;
-  showText(3, ""); showText(4, ""); showText(5, "");
+  showText(3, ""); showText(4, "");
+  uint32_t inMinute = millis() % IP_SHOW_EVERY_MS;
+  if (inMinute >= IP_SHOW_AT_MS && inMinute < IP_SHOW_AT_MS + IP_SHOW_MS) {
+    // the IP address, one number per display in reading order: EC, pH (middle row), DO, temperature (bottom row)
+    IPAddress ip = WiFi.status() == WL_CONNECTED ? WiFi.localIP() : (apOn ? AP_IP : IPAddress(0, 0, 0, 0));
+    const int order[4] = { 5, 0, 2, 1 };  // slots: EC, pH, DO, water C
+    if ((uint32_t)ip == 0) { showText(order[0], "no"); showText(order[1], "IP"); showText(order[2], ""); showText(order[3], ""); }
+    else {
+      char b[8];
+      for (int i = 0; i < 4; i++) { snprintf(b, sizeof(b), i < 3 ? "%u." : "%u", ip[i]); showText(order[i], b); }
+    }
+    flushDisplays();
+    return;
+  }
   if (label) {
-    showText(0, "PH"); showText(1, "t"); showText(2, "do");
+    showText(0, "PH"); showText(1, "t"); showText(2, "do"); showText(5, "EC");
   } else {
+    showText(5, "nA");  // no EC probe yet (Renke RS-ECW-N01 on order)
     if (adsPresent && !isnan(phMv) && !phRailFault() && phNoProbe()) showText(0, "noPr");
     else if (phFault()) showText(0, "Err");
     else showValue(0, ph, 2);
@@ -1439,8 +1457,8 @@ Adafruit_NeoPixel leds(NUM_LEDS, PIN_LEDS, NEO_GRB + NEO_KHZ800);
 // The rule (Ari, 2026-12-16): green = a reading and it is good, yellow = a reading, borderline, red = a reading and
 // it is bad, cyan = NO reading (sensor missing, not answering, no probe). Off = not fitted / nothing to say.
 // LED1 is top left, LED2 top right, LED3 middle left ... (the chain order, the front's reading order):
-//   LED1 TDS, LED3 EC, LED5 ORP: not fitted, off
-//   LED2 DO:    by the fish (see FISH): silver perch green >= 5 mg/L, yellow 3-5, red below 3; cyan no reading
+//   LED1 TDS, LED2 DO (top row, dead on Build 1), LED3 EC (no probe yet): off
+//   LED5 DO (on Build 1 DO is on the ORP display, bottom left): by the fish (see FISH): silver perch green >= 5 mg/L, yellow 3-5, red below 3; cyan no reading
 //   LED4 pH:    green 6.8-7.2, yellow 6.5-6.8 and 7.2-8.5, red outside 6.5-8.5; cyan no probe / fault / no ADC
 //   LED6 water: by the fish (see FISH): silver perch green 22-28 C, yellow 18-22 / 28-31; cyan no sensor (25 C assumed)
 //   WATER LEVEL group, LED7 top left, LED8 top right, LED9 bottom left, LED10 bottom right:
@@ -1459,7 +1477,8 @@ LedColor band(float v, float greenLo, float greenHi, float yellowLo, float yello
 
 void computeLeds() {
   for (int i = 0; i < NUM_LEDS; i++) ledState[i] = LED_OFF;
-  ledState[1] = doFresh() ? band(doMgL, fish().doGreen, 1000, fish().doYellow, 1000) : LED_CYAN;
+  // Build 1: DO is on the bottom-left (ORP) display, so its LED is LED5 there; LED2 (top row, dead) stays off
+  ledState[4] = doFresh() ? band(doMgL, fish().doGreen, 1000, fish().doYellow, 1000) : LED_CYAN;
   ledState[3] = phFault() ? LED_CYAN : band(ph, LED_PH_GREEN_LO, LED_PH_GREEN_HI, LED_PH_YELLOW_LO, LED_PH_YELLOW_HI);
   ledState[5] = strcmp(waterSource, "default") == 0 ? LED_CYAN : band(waterC, fish().tGreenLo, fish().tGreenHi, fish().tYellowLo, fish().tYellowHi);
   ledState[6] = !TANK_LEVEL_FITTED ? LED_OFF : (tankFresh() ? LED_GREEN : LED_CYAN);
