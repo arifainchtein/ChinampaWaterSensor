@@ -290,7 +290,7 @@ ol.steps { margin:4px 0 8px 0; padding-left:20px; font-size:15px; } ol.steps li 
     <div class="card"><div class="hd"><span>Dissolved oxygen</span><a class="open" data-panel="p-do" title="Calibrate"><i class="fas fa-cog"></i></a></div>
       <div class="bd"><div class="big" id="do-v">-</div><div class="state" id="do-s"></div></div>
       <div class="ft" id="do-f"></div></div>
-    <div class="card"><div class="hd"><span>Fish tank level</span></div>
+    <div class="card" id="lv-card" style="display:none"><div class="hd"><span>Fish tank level</span></div>
       <div class="bd"><div class="big" id="lv-v">-</div><div class="state" id="lv-s" style="color:var(--grey)"></div></div>
       <div class="ft" id="lv-f"></div></div>
     <div class="card"><div class="hd"><span>Water temperature</span></div>
@@ -367,12 +367,12 @@ function renderBoard(s) {
     'green ' + rng(L.ph_green) + ' · yellow ' + rng(L.ph_yellow) + ' · red outside · cyan: no probe or no signal',
     'not fitted',
     'green ' + rng(L.t_green) + ' °C · yellow ' + rng(L.t_yellow) + ' · red outside · cyan: no sensor (25 °C assumed)',
-    'green: readings arriving · cyan: none',
+    s.tank_fitted ? 'green: readings arriving · cyan: none' : 'not read by this board (the FishTank Daffodil has it for now)',
     'green: on the WiFi (' + esc(s.ssid || 'SumpTrough') + ') · red: not connected',
     'blue: Chinampa read this board in the last 2 min',
     'blue: a calibration is open · yellow: clock not set'];
   var now = [null, s.do_ok ? num(s.do_mgl, 2) + ' mg/L' : 'no reading', null, s.ph === null ? (s.ph_status === 'no_probe' ? 'no probe' : 'no reading') : 'pH ' + num(s.ph, 2), null,
-             num(s.water_c, 1) + ' °C', s.tank_ok ? num(s.tank_cm, 1) + ' cm' : 'no reading', null, null, null];
+             num(s.water_c, 1) + ' °C', !s.tank_fitted ? null : s.tank_ok ? num(s.tank_cm, 1) + ' cm' : 'no reading', null, null, null];
   var h = ['<div class="rule">Colours:<span class="dot green"></span>good<span class="dot yellow"></span>borderline' +
            '<span class="dot red"></span>bad<span class="dot cyan"></span>no reading</div>'];
   for (var n = 0; n < 10; n++) {
@@ -430,7 +430,7 @@ function render() {
   else pill(phClass(s.ph), 'pH ' + num(s.ph, 2));
   if (s.ph_cal.points === 0) pill('amber', 'pH not calibrated');
   else if (s.ph_cal.age_days !== null) pill(s.ph_cal.age_days > 35 ? 'amber' : 'green', 'pH calibrated ' + Math.floor(s.ph_cal.age_days) + ' d ago');
-  if (!s.tank_ok) pill('red', 'Tank level: no reading');
+  if (s.tank_fitted && !s.tank_ok) pill('red', 'Tank level: no reading');
   if (!s.do_ok) pill('red', 'DO probe not answering');
   else pill(s.do_mgl >= 5 ? 'green' : (s.do_mgl >= 3 ? 'amber' : 'red'), 'DO ' + num(s.do_mgl, 1) + ' mg/L');
   if (!s.time) pill('amber', 'Clock not set');
@@ -461,7 +461,8 @@ function render() {
 
   renderBoard(s);
 
-  // fish tank level card
+  // fish tank level card (only when this board reads the tank)
+  show('lv-card', s.tank_fitted);
   if (s.tank_ok) {
     $('lv-v').innerHTML = num(s.tank_cm, 1) + '<small> cm</small>';
     $('lv-s').textContent = 'from the sensor down to the water';

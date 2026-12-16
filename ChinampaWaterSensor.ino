@@ -53,7 +53,9 @@
 //     the Sump) and ConfigWifiSTA over serial; the board's own network (192.168.50.1) when it cannot join for 2 min.
 //     Displays as the front panel is printed: DO top right, pH middle right (noPr/Err there),
 //     water C bottom right; TDS / EC / ORP (left column, not fitted) dark.
-// 4 = 2026-12-16: DO on the ORP display (bottom left): Build 1's top-row display driver has SDA/SCL swapped.
+// 4 = 2026-12-16: DO on the ORP display (bottom left): Build 1's top-row display driver has SDA/SCL swapped; EC
+//     display kept for the RS485 EC probe. Tank level switched off (TANK_LEVEL_FITTED): it stays on the FishTank
+//     Daffodil for now. MbRead / MbWrite for mapping new RS485 probes.
 #define FIRMWARE_VERSION 4
 #define FIRMWARE_BUILD_TIME __DATE__ " " __TIME__
 
@@ -65,6 +67,7 @@
 #define I2C_SCL 22
 #define PIN_WATER_TEMP 19
 #define PIN_BOARD_TEMP 27
+#define TANK_LEVEL_FITTED false     // 2026-12-16: the tank level stays on the FishTank Daffodil for now; true = read it here
 #define PIN_TANK_ULTRASONIC 33     // J5 "E33" (Tank Level): the A02YYUW's TX (white). No level shifter here, so the
                                    // sensor runs from 3.3 V (J15 V33/GND); its RX (yellow) stays unconnected.
 #define PIN_LEDS 4
@@ -237,11 +240,13 @@ float tankCm = NAN;
 uint32_t tankLastMs = 0, tankFrames = 0, tankBadFrames = 0;
 
 void setupTank() {
+  if (!TANK_LEVEL_FITTED) return;
   Serial1.setRxBufferSize(1024);  // readDo() can block for 1 s; frames keep arriving meanwhile
   Serial1.begin(TANK_BAUD, SERIAL_8N1, PIN_TANK_ULTRASONIC, -1);
 }
 
 void readTank() {
+  if (!TANK_LEVEL_FITTED) return;
   while (Serial1.available()) {
     uint8_t b = Serial1.read();
     if (tankFrameIndex == 0 && b != 0xFF) continue;  // hunt for the header
@@ -361,6 +366,32 @@ int modbusTransact(uint8_t *req, size_t reqLen, uint8_t *resp, size_t expectedLe
 // usually answers 0 with its own address), and prints every raw reply. Takes about 20 s; the bus goes back to
 // DO_BAUD afterwards. Prints what was found, or Failure-DoFind if nothing answered.
 const char *modbusErrorText(int e);
+// MbRead#<address>#<register>#<count>: raw FC03 read of any probe on the bus (for mapping a new probe's registers,
+// e.g. the Renke RS-ECW-N01 EC probe). Prints each register as hex, unsigned and signed, and each pair as a
+// big-endian float, so a reading can be recognised whatever its format.
+String mbRead(uint8_t addr, uint16_t reg, uint8_t count) {
+  if (count < 1 || count > 40) return "Failure-MbRead-count 1 to 40";
+  uint8_t req[8] = { addr, 0x03, (uint8_t)(reg >> 8), (uint8_t)(reg & 0xFF), 0x00, count };
+  uint8_t resp[5 + 80];
+  int e = modbusTransact(req, 6, resp, 5 + 2 * count);
+  if (e) return "Failure-MbRead-" + String(modbusErrorText(e));
+  for (int i = 0; i < count; i++) {
+    uint16_t v = (resp[3 + 2 * i] << 8) | resp[4 + 2 * i];
+    Serial.printf("  0x%04X: 0x%04X  %5u  %6d", reg + i, v, v, (int16_t)v);
+    if (i + 1 < count) Serial.printf("   float(0x%04X,0x%04X) = %g", reg + i, reg + i + 1, beFloat(resp + 3 + 2 * i));
+    Serial.println();
+  }
+  return "Ok-MbRead";
+}
+
+// MbWrite#<address>#<register>#<value>: raw FC06 write (e.g. 0x07D0 = a Renke probe's address).
+String mbWrite(uint8_t addr, uint16_t reg, uint16_t value) {
+  uint8_t req[8] = { addr, 0x06, (uint8_t)(reg >> 8), (uint8_t)(reg & 0xFF), (uint8_t)(value >> 8), (uint8_t)(value & 0xFF) };
+  uint8_t resp[8];
+  int e = modbusTransact(req, 6, resp, sizeof(resp));
+  return e ? "Failure-MbWrite-" + String(modbusErrorText(e)) : String("Ok-MbWrite");
+}
+
 String doFind() {
   const uint32_t bauds[] = { 4800, 9600, 2400, 19200, 1200, 38400, 57600, 115200 };
   const uint8_t addrs[] = { DO_ADDRESS, 0 };
@@ -1048,6 +1079,7 @@ String stateJson() {
   d["water_c_source"] = waterSource;
   putNum(d, "j15_c", waterProbeC, 2);
   // fish tank level: distance sensor -> water in cm (the FishTank Daffodil's measuredHeight); null = no reading
+  d["tank_fitted"] = TANK_LEVEL_FITTED;
   putNum(d, "tank_cm", tankFresh() ? tankCm : NAN, 1);
   d["tank_ok"] = tankFresh();
   if (tankLastMs) d["tank_age_s"] = (millis() - tankLastMs) / 1000; else d["tank_age_s"] = nullptr;
@@ -1250,8 +1282,8 @@ struct DisplaySlot { uint8_t i2cAddress, firstCom; };
 //   middle  EC   (not fitted) | pH
 //   bottom  ORP  (not fitted) | water temperature
 // Build 1's top-row driver (IC5, 0x70) has SDA and SCL swapped on the PCB (pins 26/27), so it never answers and the
-// top row stays dark. DO is shown on the ORP display instead (bottom left; its label cycle reads "do"); EC stays
-// free for an EC probe. Fixed boards: put DO back on { 0x70, 4 }.
+// top row stays dark. DO is shown on the ORP display instead (bottom left; its label cycle reads "do"); the EC
+// display (middle left) is kept for the RS485 EC probe. Fixed boards: put DO back on { 0x70, 4 }.
 //                               pH          water C      DO mg/L      TDS          (dead DO)    EC
 const DisplaySlot slots[6] = { { 0x71, 4 }, { 0x72, 4 }, { 0x72, 0 }, { 0x70, 0 }, { 0x70, 4 }, { 0x71, 0 } };
 const uint8_t chipAddresses[3] = { 0x70, 0x71, 0x72 };
@@ -1282,7 +1314,7 @@ uint8_t segmentsFor(char c) {
     case 'S': case 's': return 0x6D;
     case 't': case 'T': return 0x78;
     case 'U': return 0x3E;
-    case 'u': return 0x1C;
+    case 'u': case 'v': return 0x1C;  // v: as close as 7 segments get
     case 'y': case 'Y': return 0x6E;
     case '-': return 0x40;
     case '_': return 0x08;
@@ -1346,7 +1378,7 @@ void showValue(int slot, float v, int decimals) {
   showText(slot, b);
 }
 
-// Shown: DO mg/L (on the ORP display, see slots), pH, water C. TDS and EC (not fitted) stay dark.
+// Shown: DO mg/L (on the ORP display), pH, water C (see slots). EC dark until the EC probe is in; TDS dark.
 // Network, calibration state and clock are on the LEDs and the page. A pH problem shows on the pH display
 // itself: noPr (nothing on J9) or Err (no ADC / amplifier at a rail).
 void updateDisplays() {
@@ -1393,7 +1425,7 @@ void computeLeds() {
   ledState[1] = doFresh() ? band(doMgL, LED_DO_GREEN_MGL, 1000, LED_DO_YELLOW_MGL, 1000) : LED_CYAN;
   ledState[3] = phFault() ? LED_CYAN : band(ph, LED_PH_GREEN_LO, LED_PH_GREEN_HI, LED_PH_YELLOW_LO, LED_PH_YELLOW_HI);
   ledState[5] = strcmp(waterSource, "default") == 0 ? LED_CYAN : band(waterC, LED_T_GREEN_LO, LED_T_GREEN_HI, LED_T_YELLOW_LO, LED_T_YELLOW_HI);
-  ledState[6] = tankFresh() ? LED_GREEN : LED_CYAN;
+  ledState[6] = !TANK_LEVEL_FITTED ? LED_OFF : (tankFresh() ? LED_GREEN : LED_CYAN);
   ledState[7] = WiFi.status() == WL_CONNECTED ? LED_GREEN : LED_RED;
   ledState[8] = lastPolledMs && millis() - lastPolledMs < POLLED_RECENTLY_MS ? LED_BLUE : LED_OFF;
   ledState[9] = (phPlanCount || pendingCount || doSessionActive()) ? LED_BLUE : (timeValid ? LED_OFF : LED_YELLOW);
@@ -1460,7 +1492,8 @@ void printStatus() {
   Serial.printf("DO settings: salinity %d ppt, air pressure %.2f kPa; 100%% point %s, zero point %s\n", doSalinity, doPressureKpa,
                 doCalAirDone ? (doCalAirWhen ? timeText(doCalAirWhen).c_str() : "done (no date)") : "never", doCalZeroDone ? (doCalZeroWhen ? timeText(doCalZeroWhen).c_str() : "done (no date)") : "never");
   Serial.printf("temperatures: J15 probe %.2f C, board %.2f C\n", waterProbeC, boardC);
-  if (tankFresh()) Serial.printf("tank level: %.1f cm to the water (%lu frames, %lu bad)\n", tankCm, (unsigned long)tankFrames, (unsigned long)tankBadFrames);
+  if (!TANK_LEVEL_FITTED) Serial.println("tank level: not read here (TANK_LEVEL_FITTED false)");
+  else if (tankFresh()) Serial.printf("tank level: %.1f cm to the water (%lu frames, %lu bad)\n", tankCm, (unsigned long)tankFrames, (unsigned long)tankBadFrames);
   else Serial.printf("tank level: no reading (%lu frames, %lu bad): A02YYUW TX on J5 E33, power on J15 V33/GND?\n", (unsigned long)tankFrames, (unsigned long)tankBadFrames);
 }
 
@@ -1551,6 +1584,7 @@ void printHelp() {
   Serial.println("SetTime#YYYY-MM-DD HH:MM:SS (local time)");
   Serial.println("pH calibration: CalPh#<buffer pH>[#<buffer temperature C>][#force] for each buffer (1-3), then CalSave | CalClear | CalReset");
   Serial.println("DO probe: DoRead | DoSalinity#<ppt> (0 for fresh water) | DoPressure#<kPa> | DoGetSettings | DoCalibrate#air|zero[#force] | DoFind (search every baud rate)");
+  Serial.println("Any RS485 probe: MbRead#<address>#<register>#<count> | MbWrite#<address>#<register>#<value> (decimal or 0x..)");
   Serial.println("WiFi: ConfigWifiSTA#<ssid>#<password>#<hostname> (another network, DHCP) | ConfigWifiSTA#SumpTrough## (back to the Sump, 192.168.4.50)");
   Serial.println("Web: http://192.168.4.50/ (page with the calibration wizards), /api/state (JSON)");
 }
@@ -1583,6 +1617,11 @@ void handleCommand(String line) {
     Serial.println(v.length() ? doSetSalinity(v.toInt()) : String("Failure-DoSalinity-DoSalinity#<0-40 ppt>"));
   } else if (c.equalsIgnoreCase("DoPressure")) {
     Serial.println(doSetPressure(field(line, 1).toFloat()));
+  } else if (c.equalsIgnoreCase("MbRead") || c.equalsIgnoreCase("MbWrite")) {
+    // numbers in decimal or 0x hex
+    long a = strtol(field(line, 1).c_str(), nullptr, 0), r = strtol(field(line, 2).c_str(), nullptr, 0), v = strtol(field(line, 3).c_str(), nullptr, 0);
+    if (!field(line, 3).length()) Serial.println("Failure-" + c + "-" + c + "#<address>#<register>#<" + (c.equalsIgnoreCase("MbRead") ? "count" : "value") + ">");
+    else Serial.println(c.equalsIgnoreCase("MbRead") ? mbRead(a, r, v) : mbWrite(a, r, v));
   } else if (c.equalsIgnoreCase("DoFind")) {
     bool wasDebug = debug;
     debug = true;  // print each raw reply
