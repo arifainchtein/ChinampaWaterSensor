@@ -1,0 +1,6 @@
+# Kept out of the repo - ProjectWallLabelMaker commits with "git add -A" on every export (as chinampa)
+build/
+claude/
+data/
+.vscode/
+*.bak-*
