@@ -44,7 +44,7 @@
 // 1 = 2026-12-16: pH (DFRobot V2 on the ADS1115) + DO (Renke, RS485) over the Sump's WiFi; web page (async server,
 //     as Chinampa) with calibration wizards for pH (1-3 buffers, buffer temperature tables, preview before saving)
 //     and DO (100 % and zero points, salinity, air pressure); /api/state for Chinampa; Paula's serial commands.
-#define FIRMWARE_VERSION 1
+#define FIRMWARE_VERSION 2
 #define FIRMWARE_BUILD_TIME __DATE__ " " __TIME__
 
 // ---------------------------------------------------------------- pins
@@ -77,6 +77,12 @@ const IPAddress MY_IP(192, 168, 4, 50), GATEWAY_IP(192, 168, 4, 1), SUBNET_MASK(
 #define PH_NOMINAL_SLOPE_MV -177.48f  // mV per pH at 25 C (DFRobot V2: (1500 - 2032.44) / 3)
 #define PH_FAULT_LOW_MV 30.0f      // the V2 amplifier never goes this close to its rails with a probe in water
 #define PH_FAULT_HIGH_MV 3000.0f
+// No probe: an unplugged J9 (or an electrode off the amplifier board) leaves the input floating, and the reading
+// lands somewhere no real probe goes (560 mV = "pH 12.30" was seen with nothing on J9). Anything outside pH 2-12,
+// worked out with the nominal calibration so a bad calibration cannot trigger it, counts as no probe.
+// pH 2 = 2387 mV, pH 12 = 613 mV; the buffers (4.01 to 10.01) and the water sit well inside.
+#define PH_PLAUSIBLE_LOW 2.0f
+#define PH_PLAUSIBLE_HIGH 12.0f
 #define STABLE_WINDOW_S 30         // calibration: the reading must stay within STABLE_MV for this long
 #define STABLE_MV 1.5f             // about 0.01 pH
 #define CAL_MAX_POINTS 3
@@ -257,7 +263,12 @@ int modbusTransact(uint8_t *req, size_t reqLen, uint8_t *resp, size_t expectedLe
   uint32_t start = millis();
   while (n < expectedLen && millis() - start < DO_TIMEOUT_MS) {
     if (Serial2.available()) {
-      resp[n++] = Serial2.read();
+      uint8_t c = Serial2.read();
+      // The line glitches as DE drops after sending: a stray 0x00 (seen on this board) arrives before the reply.
+      // Skip anything before the address byte (for the broadcast address 0, skip zeros: a real reply carries
+      // the probe's own, non-zero address).
+      if (n == 0 && (req[0] ? c != req[0] : c == 0)) continue;
+      resp[n++] = c;
       if (n == 5 && (resp[1] & 0x80)) break;  // exception reply
     } else {
       delay(1);
@@ -276,6 +287,34 @@ int modbusTransact(uint8_t *req, size_t reqLen, uint8_t *resp, size_t expectedLe
   if (modbusCrc16(resp, n - 2) != (uint16_t)(resp[n - 2] | (resp[n - 1] << 8))) return ERR_CRC;
   if (resp[0] != req[0]) return ERR_ADDRESS;
   return 0;
+}
+
+// DoFind: asks for register 0 at every baud rate, as address 1 and as the broadcast address 0 (a lone probe
+// usually answers 0 with its own address), and prints every raw reply. Takes about 20 s; the bus goes back to
+// DO_BAUD afterwards. Prints what was found, or Failure-DoFind if nothing answered.
+const char *modbusErrorText(int e);
+String doFind() {
+  const uint32_t bauds[] = { 4800, 9600, 2400, 19200, 1200, 38400, 57600, 115200 };
+  const uint8_t addrs[] = { DO_ADDRESS, 0 };
+  String found = "";
+  for (uint32_t baud : bauds) {
+    Serial2.updateBaudRate(baud);
+    delay(20);
+    for (uint8_t a : addrs) {
+      esp_task_wdt_reset();
+      uint8_t req[8] = { a, 0x03, 0x00, 0x00, 0x00, 0x01 };
+      uint8_t resp[7];
+      int e = modbusTransact(req, 6, resp, sizeof(resp));
+      Serial.printf("  %6lu baud, address %u: %s\n", (unsigned long)baud, a, modbusErrorText(e));
+      if (e == 0 || e == ERR_CRC || e == ERR_EXCEPTION || e == ERR_ADDRESS) {
+        found += String(found.length() ? ", " : "") + String(baud) + " baud (probe address " + String(resp[0]) + ", " + modbusErrorText(e) + ")";
+      }
+    }
+  }
+  Serial2.updateBaudRate(DO_BAUD);
+  delay(20);
+  if (found.length()) return "Ok-DoFind-" + found;
+  return "Failure-DoFind-nothing answered at any baud rate: check power to the probe (brown/black), A/B on J2, and GND";
 }
 
 const char *modbusErrorText(int e) {
@@ -494,7 +533,12 @@ float mvRange() {  // max - min over the stability window, NaN until it is full
 }
 
 bool phStable() { float r = mvRange(); return !isnan(r) && r <= STABLE_MV; }
-bool phFault() { return !adsPresent || isnan(phMv) || phMv < PH_FAULT_LOW_MV || phMv > PH_FAULT_HIGH_MV; }
+bool phRailFault() { return phMv < PH_FAULT_LOW_MV || phMv > PH_FAULT_HIGH_MV; }  // amplifier at a rail
+bool phNoProbe() {  // the input reads like nothing is connected
+  float nominalPh = 7.0f + (phMv - PH_NOMINAL_E7_MV) / PH_NOMINAL_SLOPE_MV;
+  return nominalPh < PH_PLAUSIBLE_LOW || nominalPh > PH_PLAUSIBLE_HIGH;
+}
+bool phFault() { return !adsPresent || isnan(phMv) || phRailFault() || phNoProbe(); }
 
 // ---------------------------------------------------------------- pH: buffer temperature tables
 // A buffer's pH depends on its temperature; the number on the bottle is at 25 C. For the usual buffers the
@@ -585,7 +629,8 @@ void updatePh() {
 
 const char *phStatus() {
   if (!adsPresent) return "no_adc";
-  if (phFault()) return "fault";
+  if (isnan(phMv) || phRailFault()) return "fault";
+  if (phNoProbe()) return "no_probe";
   if (cal.points == 0) return "uncalibrated";
   return "ok";
 }
@@ -1110,6 +1155,7 @@ void updateDisplays() {
     char b[8];
     if (phPlanCount || pendingCount) { snprintf(b, sizeof(b), "CAL%u", pendingCount); showText(5, b); }
     else if (doSessionActive()) showText(5, "doCA");
+    else if (adsPresent && !isnan(phMv) && !phRailFault() && phNoProbe()) showText(5, "noPr");
     else if (phFault()) showText(5, "Err");
     else if (cal.points == 0) showText(5, "UnCA");
     else showText(5, "Good");
@@ -1255,7 +1301,7 @@ void printHelp() {
   Serial.println("Status | debug#0|1 | Restart | Help | Ping | GetFirmware | GetSerialNumber | GetProductDefinition");
   Serial.println("SetTime#YYYY-MM-DD HH:MM:SS (local time)");
   Serial.println("pH calibration: CalPh#<buffer pH>[#<buffer temperature C>][#force] for each buffer (1-3), then CalSave | CalClear | CalReset");
-  Serial.println("DO probe: DoRead | DoSalinity#<ppt> (0 for fresh water) | DoPressure#<kPa> | DoGetSettings | DoCalibrate#air|zero[#force]");
+  Serial.println("DO probe: DoRead | DoSalinity#<ppt> (0 for fresh water) | DoPressure#<kPa> | DoGetSettings | DoCalibrate#air|zero[#force] | DoFind (search every baud rate)");
   Serial.println("Web: http://192.168.4.50/ (page with the calibration wizards), /api/state (JSON)");
 }
 
@@ -1287,6 +1333,11 @@ void handleCommand(String line) {
     Serial.println(v.length() ? doSetSalinity(v.toInt()) : String("Failure-DoSalinity-DoSalinity#<0-40 ppt>"));
   } else if (c.equalsIgnoreCase("DoPressure")) {
     Serial.println(doSetPressure(field(line, 1).toFloat()));
+  } else if (c.equalsIgnoreCase("DoFind")) {
+    bool wasDebug = debug;
+    debug = true;  // print each raw reply
+    Serial.println(doFind());
+    debug = wasDebug;
   } else if (c.equalsIgnoreCase("DoGetSettings") || c.equalsIgnoreCase("DoGetSalinity")) {
     doReadSettings();
     Serial.printf("salinity %d ppt, air pressure %.2f kPa (-1 / nan = the probe did not answer)\n", doSalinity, doPressureKpa);

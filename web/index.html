@@ -286,6 +286,7 @@ function render() {
   function pill(cls, txt) { pills.push('<span class="pill ' + cls + '">' + esc(txt) + '</span>'); }
   if (s.ph_status === 'no_adc') pill('red', 'pH: ADC not found');
   else if (s.ph_status === 'fault') pill('red', 'pH probe fault');
+  else if (s.ph_status === 'no_probe') pill('red', 'No pH probe');
   else pill(phClass(s.ph), 'pH ' + num(s.ph, 2));
   if (s.ph_cal.points === 0) pill('amber', 'pH not calibrated');
   else if (s.ph_cal.age_days !== null) pill(s.ph_cal.age_days > 35 ? 'amber' : 'green', 'pH calibrated ' + Math.floor(s.ph_cal.age_days) + ' d ago');
@@ -303,7 +304,8 @@ function render() {
     $('ph-mark').style.display = '';
     $('ph-mark').style.left = Math.min(100, Math.max(0, (s.ph - 4) / 6 * 100)) + '%';
   }
-  var st = s.ph_status === 'fault' ? 'probe fault - is it connected and in water?' : s.ph_status === 'no_adc' ? 'the ADS1115 is not answering' : phWords(s.ph);
+  var st = s.ph_status === 'fault' ? 'probe fault - is it connected and in water?' :
+    s.ph_status === 'no_probe' ? 'no probe: nothing on J9, or the electrode is off the amplifier board' : s.ph_status === 'no_adc' ? 'the ADS1115 is not answering' : phWords(s.ph);
   if (s.ph_status === 'uncalibrated' && s.ph !== null) st += ' (not calibrated yet)';
   $('ph-s').textContent = st;
   $('ph-s').style.color = s.ph_status === 'ok' || s.ph_status === 'uncalibrated' ? COLOR[phClass(s.ph)] : COLOR.red;
@@ -360,7 +362,7 @@ function renderPh(fill) {
   if (!done) {
     $('ph-mv').textContent = num(s.ph_mv, 1);
     var bar = $('ph-stab-bar'), txt;
-    if (s.ph_status === 'fault' || s.ph_status === 'no_adc') { bar.style.width = '0%'; bar.className = 'fill'; txt = '<span class="bad">No usable signal from the probe</span>'; }
+    if (s.ph_status === 'fault' || s.ph_status === 'no_adc' || s.ph_status === 'no_probe') { bar.style.width = '0%'; bar.className = 'fill'; txt = '<span class="bad">No usable signal from the probe</span>'; }
     else if (s.ph_history_s < 30) { bar.style.width = (s.ph_history_s / 30 * 100) + '%'; bar.className = 'fill'; txt = 'Watching the reading... ' + s.ph_history_s + ' of 30 s'; }
     else if (s.ph_stable) { bar.style.width = '100%'; bar.className = 'fill ok'; txt = '<span class="good">Stable ✓</span> (moved ' + num(s.ph_range_mv, 1) + ' mV in 30 s)'; }
     else { bar.style.width = Math.min(95, 1.5 / s.ph_range_mv * 100) + '%'; bar.className = 'fill'; txt = 'Settling: moved ' + num(s.ph_range_mv, 1) + ' mV in the last 30 s (needs 1.5 or less)'; }
