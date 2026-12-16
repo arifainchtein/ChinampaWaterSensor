@@ -1,0 +1,581 @@
+<!DOCTYPE html>
+<html lang="en">
+<!-- ChinampaWaterSensor's page (2026-12-16, firmware v2), styled like Chinampa's own page. Served gzipped from
+     flash (WebPage.h, made by build_web.py) at http://192.168.4.50/ on the Sump's WiFi.
+     Data: GET /api/state?ui=1 (every 5 s, every 2 s while a calibration is open). Buttons: POST /api/action answers
+     {ok, id} at once (the async web server only queues it); the board's loop() does it and /api/state "action"
+     {id, ok, msg} carries the outcome, which action() waits for. Actions:
+     do=phstart|phcapture|phredo|phsave|phcancel|phreset|dostart|docal|dostop|dosalinity|dopressure|doreadsettings|settime|restart.
+     The calibration wizards follow Gloria's flow meter "Calibrate with a bucket": numbered steps, Start, a yellow
+     box while calibrating, then Finish or Cancel, and the last calibration's outcome underneath.
+     Edit this file, run  python3 build_web.py , compile. -->
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Chinampa Water</title>
+<link rel="stylesheet" href="icons.css">
+<style>
+:root { --blue:#0d6efd; --green:#198754; --red:#dc3545; --amber:#f59f00; --grey:#6c757d; --line:#dee2e6; --bg:#f8f9fa; }
+* { box-sizing:border-box; }
+body { margin:0; font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif; color:#212529; background:#fff; }
+.wrap { max-width:1100px; margin:0 auto; padding:16px; }
+header { display:flex; align-items:center; gap:12px; }
+header svg.logo { width:56px; height:56px; flex:0 0 auto; }
+header .who { flex:1; min-width:0; }
+header h5 { font-size:24px; margin:0; }
+header h6 { font-size:15px; margin:4px 0 0 0; color:var(--grey); font-weight:normal; }
+header a { cursor:pointer; text-decoration:none; }
+header .fas { font-size:26px; color:var(--blue); }
+hr { border:0; border-top:1px solid var(--line); margin:14px 0; }
+.linkbar { display:flex; align-items:center; gap:14px; font-size:14px; border:1px solid var(--line); border-radius:6px; padding:6px 10px; margin-bottom:10px; flex-wrap:wrap; }
+.pills { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:14px; }
+.pill { border-radius:999px; padding:6px 14px; font-size:15px; font-weight:600; color:#fff; background:var(--grey); white-space:nowrap; }
+.pill.blue { background:var(--blue); } .pill.green { background:var(--green); } .pill.red { background:var(--red); }
+.pill.amber { background:var(--amber); color:#212529; } .pill.off { background:#e9ecef; color:#495057; }
+.grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(250px,1fr)); gap:12px; }
+.card { border:1px solid var(--line); border-radius:8px; overflow:hidden; background:#fff; }
+.card .hd { background:var(--bg); border-bottom:1px solid var(--line); padding:8px 12px; font-size:20px; font-weight:500; display:flex; align-items:center; }
+.card .hd span { flex:1; }
+.card .hd a { cursor:pointer; text-decoration:none; color:var(--grey); font-size:24px; line-height:1; }
+.card .hd .fas { color:var(--blue); font-size:20px; }
+.card .bd { padding:12px; }
+.card .ft { background:var(--bg); border-top:1px solid var(--line); padding:8px 12px; font-size:14px; color:var(--grey); }
+.big { font-size:64px; font-weight:500; text-align:center; line-height:1.1; }
+.big small { font-size:22px; color:var(--grey); }
+.mid { font-size:40px; font-weight:600; }
+.center { text-align:center; }
+.state { text-align:center; font-weight:600; margin-top:4px; }
+.bar { position:relative; height:14px; border-radius:7px; background:#e9ecef; margin:10px 0 4px 0; overflow:hidden; }
+.bar .band { position:absolute; top:0; bottom:0; background:rgba(25,135,84,.25); }
+.bar .mark { position:absolute; top:-2px; bottom:-2px; width:4px; margin-left:-2px; background:#212529; border-radius:2px; }
+.bar .fill { position:absolute; top:0; bottom:0; left:0; background:var(--amber); transition:width .4s; }
+.bar .fill.ok { background:var(--green); }
+.scale { display:flex; justify-content:space-between; font-size:12px; color:var(--grey); }
+.panel { display:none; margin-bottom:14px; }
+.panel.show { display:block; }
+.row { display:flex; justify-content:space-between; gap:10px; font-size:15px; padding:3px 0; border-bottom:1px dashed #eee; }
+.row span:last-child { text-align:right; word-break:break-word; }
+.sect { font-weight:600; font-size:16px; margin:14px 0 6px 0; border-bottom:1px solid var(--line); padding-bottom:2px; }
+.btn { border:0; border-radius:6px; padding:8px 14px; font-size:15px; cursor:pointer; color:#fff; background:var(--blue); margin:4px 6px 4px 0; }
+.btn.green { background:var(--green); } .btn.red { background:var(--red); } .btn.grey { background:var(--grey); } .btn.amber { background:var(--amber); color:#212529; }
+.btn.link { background:none; color:var(--blue); padding:8px 4px; text-decoration:underline; }
+.btn:disabled { opacity:.45; cursor:default; }
+.field { display:flex; margin:8px 0; }
+.field label { background:#e9ecef; border:1px solid #ced4da; border-right:0; border-radius:6px 0 0 6px; padding:7px 10px; font-size:15px; white-space:nowrap; }
+.field input, .field select { flex:1; min-width:0; border:1px solid #ced4da; border-radius:0 6px 6px 0; padding:7px 10px; font-size:15px; background:#fff; }
+.field .unit { background:#e9ecef; border:1px solid #ced4da; border-left:0; border-radius:0 6px 6px 0; padding:7px 10px; font-size:15px; }
+.field .unit + .btn, .field input + .unit { margin:0; }
+.field.withunit input { border-radius:0; }
+.note { font-size:13px; color:var(--grey); margin:4px 0; }
+ol.steps { margin:4px 0 8px 0; padding-left:20px; font-size:15px; } ol.steps li { margin-bottom:4px; }
+.run { padding:10px; border:1px solid #f9a825; border-radius:6px; background:#fffde7; margin:6px 0; }
+.run h4 { margin:0 0 6px 0; font-size:17px; }
+.result { padding:10px; border-radius:6px; margin:6px 0; }
+.result.ok { border:1px solid var(--green); background:#e8f5e9; }
+.result.bad { border:1px solid var(--red); background:#fdecea; }
+.captured { font-size:14px; margin:6px 0; }
+.captured div { padding:2px 0; }
+.msg { font-size:14px; margin-top:8px; min-height:1.2em; }
+.msg.err { color:var(--red); }
+.good { color:var(--green); font-weight:600; } .warn { color:#b07900; font-weight:600; } .bad { color:var(--red); font-weight:600; }
+#offline { display:none; background:var(--grey); color:#fff; text-align:center; padding:6px; border-radius:6px; margin-bottom:10px; font-size:14px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <svg class="logo" viewBox="0 0 64 64"><path d="M32 4C32 4 12 28 12 41a20 20 0 0 0 40 0C52 28 32 4 32 4z" fill="#0d6efd"/><path d="M22 42a10 10 0 0 0 10 10" stroke="#fff" stroke-width="4" fill="none" stroke-linecap="round"/></svg>
+    <div class="who"><h5 id="name">Chinampa Water</h5><h6 id="time">-</h6></div>
+    <a id="cog" title="Settings"><i class="fas fa-cog"></i></a>
+  </header>
+  <hr>
+  <div id="offline">The water sensor is not answering - retrying</div>
+  <div class="linkbar"><span id="readby" style="flex:1"></span><span id="ssid">SumpTrough</span><i class="fas fa-wifi" id="wifiicon" style="font-size:20px;color:var(--blue)"></i></div>
+  <div class="pills" id="pills"></div>
+
+  <!-- ================================================================ Settings (header cog) -->
+  <div class="card panel" id="p-set">
+    <div class="hd"><span>Settings</span><a class="close" title="Close">&times;</a></div>
+    <div class="bd">
+      <div class="sect">Clock</div>
+      <div id="clockinfo"></div>
+      <p class="note">The clock dates the calibrations (pH is due about monthly). It runs on the board's coin cell.</p>
+      <button class="btn" id="settime">Set the clock from this phone</button>
+      <div class="msg" id="setmsg"></div>
+      <div class="sect">Device</div>
+      <div id="devinfo"></div>
+      <p class="note">Chinampa (or curl) reads the readings at <a href="/api/state">/api/state</a>.</p>
+      <button class="btn grey" id="restart">Restart the board</button>
+    </div>
+    <div class="ft"><button class="btn green close">Close</button></div>
+  </div>
+
+  <!-- ================================================================ pH -->
+  <div class="card panel" id="p-ph">
+    <div class="hd"><span>pH probe</span><a class="close" title="Close">&times;</a></div>
+    <div class="bd">
+      <div class="center"><span class="mid" id="ph-now">-</span> pH</div>
+      <div class="note center" id="ph-detail"></div>
+
+      <div class="sect">Last calibration</div>
+      <div id="ph-last"></div>
+
+      <div class="sect">Calibrate with buffers</div>
+      <div id="ph-idle">
+        <div class="field"><label>Buffers</label><select id="ph-set">
+          <option value="std">6.86 / 4.01 / 9.18 (DFRobot, NIST)</option>
+          <option value="tech">7.00 / 4.00 / 10.01</option>
+          <option value="custom">Other - type the values</option></select></div>
+        <div id="ph-custom" style="display:none">
+          <div class="field"><label>Neutral</label><input id="ph-c7" type="number" step="0.01" placeholder="e.g. 6.86"></div>
+          <div class="field"><label>Acid</label><input id="ph-c4" type="number" step="0.01" placeholder="e.g. 4.01 (blank = skip)"></div>
+          <div class="field"><label>Alkaline</label><input id="ph-c10" type="number" step="0.01" placeholder="e.g. 9.18 (blank = skip)"></div>
+          <p class="note">Type each buffer's value <b>at its temperature</b> (the table on the bottle): custom values are used as typed.</p>
+        </div>
+        <div class="field"><label>Points</label><select id="ph-n">
+          <option value="3">3 buffers - neutral, acid, alkaline (best)</option>
+          <option value="2a">2 buffers - neutral + alkaline (the water is pH 7-9)</option>
+          <option value="2b">2 buffers - neutral + acid</option>
+          <option value="1">1 buffer - neutral only (quick offset check)</option></select></div>
+        <ol class="steps">
+          <li>Pour a little of each buffer into its own clean cup, and fill one more cup with clean water for rinsing. Let them stand next to each other so they are all at the same temperature.</li>
+          <li>Take the probe out of the tank, rinse it and shake off the drops. Don't wipe the glass bulb: dab it with a tissue at most.</li>
+          <li>Press Start. For each buffer: put the probe in, swirl gently, wait for <b>Stable</b> (usually 1-3 minutes), press Capture, then rinse.</li>
+          <li>Check the result and press Save. Rinse the probe and put it back in the tank.</li>
+        </ol>
+        <button class="btn" id="ph-start">Start</button>
+      </div>
+
+      <div id="ph-run" class="run" style="display:none">
+        <h4 id="ph-step"></h4>
+        <div id="ph-live">
+          <div class="center"><span class="mid" id="ph-mv">-</span> mV</div>
+          <div class="bar"><div class="fill" id="ph-stab-bar"></div></div>
+          <div class="center" id="ph-stab"></div>
+          <div class="field withunit"><label>Buffer temperature</label><input id="ph-t" type="number" step="0.1"><span class="unit">&deg;C</span></div>
+          <div class="note" id="ph-tnote"></div>
+          <button class="btn" id="ph-capture" disabled>Capture</button><button class="btn link" id="ph-force">Capture anyway</button>
+        </div>
+        <div class="captured" id="ph-captured"></div>
+        <div id="ph-preview"></div>
+        <button class="btn green" id="ph-save" style="display:none">Save calibration</button>
+        <button class="btn grey" id="ph-redo" style="display:none">Redo the last buffer</button>
+        <button class="btn link" id="ph-cancel">Cancel</button>
+      </div>
+      <div class="msg" id="ph-msg"></div>
+
+      <div class="sect">Probe health</div>
+      <p class="note"><b>Slope</b> is how strongly the probe answers a change of pH, compared with a healthy new probe on the DFRobot V2 board (the board's amplifier alone can move it a few %). 95-105 % is good; under 90 % clean the probe (soak it in its storage solution, or in pH 4 buffer for an hour) and calibrate again; under 85 % after cleaning, replace it. <b>Offset</b> is how far pH 7 sits from where it should; more than about 0.5 pH points to a dirty or drying reference junction.</p>
+      <button class="btn grey" id="ph-reset">Forget the calibration</button>
+    </div>
+    <div class="ft"><button class="btn green close">Close</button></div>
+  </div>
+
+  <!-- ================================================================ DO -->
+  <div class="card panel" id="p-do">
+    <div class="hd"><span>Dissolved oxygen probe</span><a class="close" title="Close">&times;</a></div>
+    <div class="bd">
+      <div class="center"><span class="mid" id="do-now">-</span> mg/L</div>
+      <div class="note center" id="do-detail"></div>
+
+      <div class="sect">Last calibration</div>
+      <div id="do-last"></div>
+
+      <div class="sect">Probe settings</div>
+      <p class="note">The probe works out mg/L from saturation using these. Fresh water: salinity 0. Air pressure follows altitude (about 95 kPa near Kyneton, 101.3 at sea level).</p>
+      <div class="field withunit"><label>Salinity</label><input id="do-sal" type="number" min="0" max="40" step="1"><span class="unit">ppt</span></div>
+      <button class="btn" id="do-sal-save">Save salinity</button>
+      <div class="field withunit"><label>Air pressure</label><input id="do-kpa" type="number" min="50" max="110" step="0.01"><span class="unit">kPa</span></div>
+      <div class="field withunit"><label>or altitude</label><input id="do-alt" type="number" step="1" placeholder="e.g. 510"><span class="unit">m</span></div>
+      <button class="btn" id="do-kpa-save">Save air pressure</button><button class="btn link" id="do-readset">Read them from the probe again</button>
+
+      <div id="do-air-idle">
+        <div class="sect">Calibrate the 100 % point (in air)</div>
+        <ol class="steps">
+          <li>Take the probe out of the tank and rinse it with clean water.</li>
+          <li>Shake it gently so no drops sit on the cap (the round sensing face).</li>
+          <li>Hold it about 1 cm above some water in a closed container (a jar with a little water in the bottom, lid resting on top), in the shade and out of the wind: that air is 100 % saturated. Or put it in water you have bubbled air through for an hour.</li>
+          <li>Press Start and wait for <b>Stable</b>. It takes a few minutes: the probe has to reach the air's temperature.</li>
+          <li>Press Calibrate. Rinse the probe and put it back in the tank.</li>
+        </ol>
+        <button class="btn do-start" data-point="air">Start</button>
+      </div>
+
+      <div id="do-zero-idle">
+        <div class="sect">Calibrate the zero point (in sulfite)</div>
+        <ol class="steps">
+          <li>Dissolve 5 g of sodium sulfite in 95 g of water (5 %), stir, and leave it for an hour so all its oxygen is gone.</li>
+          <li>Put the probe in and stir gently. Press Start and wait for <b>Stable</b> (the reading should sink close to 0).</li>
+          <li>Press Calibrate. Rinse the probe well before it goes back in the tank: sulfite takes oxygen from the water.</li>
+        </ol>
+        <p class="note">The 100 % point matters most: do it every month or two. The zero point only every few months, or when low readings look wrong.</p>
+        <button class="btn do-start" data-point="zero">Start</button>
+      </div>
+
+      <div class="sect" id="do-run-sect" style="display:none">Calibrating</div>
+      <div id="do-run" class="run" style="display:none">
+        <h4 id="do-step"></h4>
+        <div class="center"><span class="mid" id="do-sat">-</span> % saturation</div>
+        <div class="note center" id="do-run-detail"></div>
+        <div class="bar"><div class="fill" id="do-stab-bar"></div></div>
+        <div class="center" id="do-stab"></div>
+        <button class="btn" id="do-cal" disabled>Calibrate</button><button class="btn link" id="do-force">Calibrate anyway</button>
+        <button class="btn link" id="do-cancel">Cancel</button>
+      </div>
+      <div class="msg" id="do-msg"></div>
+    </div>
+    <div class="ft"><button class="btn green close">Close</button></div>
+  </div>
+
+  <!-- ================================================================ main cards -->
+  <div class="grid">
+    <div class="card"><div class="hd"><span>pH</span><a class="open" data-panel="p-ph" title="Calibrate"><i class="fas fa-cog"></i></a></div>
+      <div class="bd"><div class="big" id="ph-v">-</div><div class="state" id="ph-s"></div>
+        <div class="bar"><div class="band" style="left:46.67%;width:6.67%"></div><div class="mark" id="ph-mark" style="display:none"></div></div>
+        <div class="scale"><span>4</span><span>6.8 - 7.2</span><span>10</span></div></div>
+      <div class="ft" id="ph-f"></div></div>
+    <div class="card"><div class="hd"><span>Dissolved oxygen</span><a class="open" data-panel="p-do" title="Calibrate"><i class="fas fa-cog"></i></a></div>
+      <div class="bd"><div class="big" id="do-v">-</div><div class="state" id="do-s"></div></div>
+      <div class="ft" id="do-f"></div></div>
+    <div class="card"><div class="hd"><span>Water temperature</span></div>
+      <div class="bd"><div class="big" id="t-v">-</div><div class="state" id="t-s" style="color:var(--grey)"></div></div>
+      <div class="ft" id="t-f"></div></div>
+  </div>
+</div>
+
+<script>
+var S = null, failures = 0, timer = null, open = '', refill = '';  // refill: fill the panel's inputs at the next render (after a save)
+
+function $(id) { return document.getElementById(id); }
+function esc(s) { return String(s).replace(/[&<>"]/g, function(c) { return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
+function row(k, v) { return '<div class="row"><span>' + esc(k) + '</span><span>' + v + '</span></div>'; }
+function num(v, d) { return v === null || v === undefined ? '-' : Number(v).toFixed(d); }
+function ago(s) { if (s === null || s === undefined || s < 0) return 'never'; if (s < 90) return s + ' s ago'; if (s < 5400) return Math.round(s / 60) + ' min ago'; if (s < 172800) return (s / 3600).toFixed(1) + ' h ago'; return Math.round(s / 86400) + ' days ago'; }
+function dur(s) { var d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60); return (d ? d + 'd ' : '') + (d || h ? h + 'h ' : '') + m + 'm'; }
+function show(id, on) { $(id).style.display = on ? '' : 'none'; }
+var SOURCE = {j15:'the J15 temperature probe', 'do':'the DO probe', 'default':'no sensor - 25 °C assumed'};
+
+// pH: green in the target band, amber in 6.5-8.5, red outside
+function phClass(p) { if (p === null) return 'grey'; if (p >= 6.8 && p <= 7.2) return 'green'; if (p >= 6.5 && p <= 8.5) return 'amber'; return 'red'; }
+function phWords(p) { if (p === null) return ''; if (p >= 6.8 && p <= 7.2) return 'in the target band'; if (p < 6.5) return 'too acid'; if (p < 6.8) return 'a little low'; if (p <= 8.5) return 'high - plants lose iron'; return 'too high'; }
+function slopeVerdict(p) {
+  if (p === null || p === undefined) return ['', ''];
+  if (p >= 95 && p <= 105) return ['good', 'good'];
+  if (p >= 90 && p <= 110) return ['good', 'OK'];
+  if (p >= 85 && p <= 115) return ['warn', 'ageing - clean the probe and calibrate again'];
+  return ['bad', 'poor - clean it; if it stays poor, replace the probe'];
+}
+function offsetVerdict(o) {
+  if (o === null || o === undefined) return ['', ''];
+  var a = Math.abs(o);
+  if (a <= 0.3) return ['good', 'good'];
+  if (a <= 0.6) return ['warn', 'acceptable'];
+  return ['bad', 'large - check the probe'];
+}
+var COLOR = {green:'var(--green)', amber:'#b07900', red:'var(--red)', grey:'var(--grey)', blue:'var(--blue)'};
+
+// ---------------------------------------------------------------- main screen
+function render() {
+  var s = S;
+  $('name').textContent = s.name || 'Chinampa Water';
+  $('time').textContent = s.time ? s.time : 'clock not set - open the settings (cog)';
+  $('readby').textContent = s.polled_age_s === null ? 'Chinampa has not read this board since it started' : 'Read by Chinampa ' + ago(s.polled_age_s);
+  $('ssid').textContent = 'SumpTrough · ' + s.rssi + ' dBm';
+
+  var pills = [];
+  function pill(cls, txt) { pills.push('<span class="pill ' + cls + '">' + esc(txt) + '</span>'); }
+  if (s.ph_status === 'no_adc') pill('red', 'pH: ADC not found');
+  else if (s.ph_status === 'fault') pill('red', 'pH probe fault');
+  else pill(phClass(s.ph), 'pH ' + num(s.ph, 2));
+  if (s.ph_cal.points === 0) pill('amber', 'pH not calibrated');
+  else if (s.ph_cal.age_days !== null) pill(s.ph_cal.age_days > 35 ? 'amber' : 'green', 'pH calibrated ' + Math.floor(s.ph_cal.age_days) + ' d ago');
+  if (!s.do_ok) pill('red', 'DO probe not answering');
+  else pill(s.do_mgl >= 5 ? 'green' : (s.do_mgl >= 3 ? 'amber' : 'red'), 'DO ' + num(s.do_mgl, 1) + ' mg/L');
+  if (!s.time) pill('amber', 'Clock not set');
+  if (s.ph_session) pill('blue', 'pH calibration in progress');
+  if (s.do_session) pill('blue', 'DO calibration in progress');
+  $('pills').innerHTML = pills.join('');
+
+  // pH card
+  if (s.ph === null) { $('ph-v').textContent = '-'; $('ph-mark').style.display = 'none'; }
+  else {
+    $('ph-v').textContent = num(s.ph, 2);
+    $('ph-mark').style.display = '';
+    $('ph-mark').style.left = Math.min(100, Math.max(0, (s.ph - 4) / 6 * 100)) + '%';
+  }
+  var st = s.ph_status === 'fault' ? 'probe fault - is it connected and in water?' : s.ph_status === 'no_adc' ? 'the ADS1115 is not answering' : phWords(s.ph);
+  if (s.ph_status === 'uncalibrated' && s.ph !== null) st += ' (not calibrated yet)';
+  $('ph-s').textContent = st;
+  $('ph-s').style.color = s.ph_status === 'ok' || s.ph_status === 'uncalibrated' ? COLOR[phClass(s.ph)] : COLOR.red;
+  $('ph-f').textContent = num(s.ph_mv, 1) + ' mV · ' + num(s.water_c, 1) + ' °C · ' +
+    (s.ph_cal.points ? 'slope ' + num(s.ph_cal.slope_pct, 0) + ' %' : 'not calibrated');
+
+  // DO card
+  $('do-v').innerHTML = s.do_ok ? num(s.do_mgl, 2) + '<small> mg/L</small>' : '-';
+  $('do-s').textContent = s.do_ok ? num(s.do_sat_pct, 0) + ' % saturation' : 'not answering: ' + s.do_error;
+  $('do-s').style.color = s.do_ok ? COLOR[s.do_mgl >= 5 ? 'green' : (s.do_mgl >= 3 ? 'amber' : 'red')] : COLOR.red;
+  $('do-f').textContent = s.do_ok ? 'probe at ' + num(s.do_water_c, 1) + ' °C · read ' + ago(s.do_age_s) : 'last reading ' + ago(s.do_age_s);
+
+  // temperature card
+  $('t-v').innerHTML = num(s.water_c, 1) + '<small> °C</small>';
+  $('t-s').textContent = 'from ' + SOURCE[s.water_c_source];
+  $('t-f').textContent = 'used for the pH temperature compensation · board ' + num(s.board_c, 1) + ' °C';
+
+  if (open === 'p-ph') renderPh(refill === 'p-ph');
+  if (open === 'p-do') renderDo(refill === 'p-do');
+  refill = '';
+  if (open === 'p-set') renderSet();
+}
+
+// ---------------------------------------------------------------- pH panel
+var PH_SETS = {std:[6.86, 4.01, 9.18], tech:[7.00, 4.00, 10.01]};
+function renderPh(fill) {
+  var s = S, c = s.ph_cal, ses = s.ph_session;
+  $('ph-now').textContent = num(s.ph, 2);
+  $('ph-detail').textContent = num(s.ph_mv, 2) + ' mV · ' + num(s.water_c, 1) + ' °C from ' + SOURCE[s.water_c_source] + ' · ' + s.ph_status;
+
+  // last calibration
+  var h = '';
+  if (c.points === 0) h = '<div class="bad" style="margin-bottom:4px">Not calibrated: the reading uses DFRobot\'s typical values and can be off by 0.5 pH or more.</div>';
+  else {
+    var sv = slopeVerdict(c.slope_pct), ov = offsetVerdict(c.offset_ph);
+    h += row('When', c.date ? esc(c.date) + ' (' + Math.floor(c.age_days) + ' days ago)' : 'no date (the clock was not set)');
+    h += row('Buffers', c.pts.map(function(p) { return num(p.b, 2) + ' at ' + num(p.t, 1) + '°C'; }).join(', '));
+    h += row('Slope', num(c.slope_pct, 1) + ' % <span class="' + sv[0] + '">' + sv[1] + '</span>');
+    h += row('Offset', (c.offset_ph > 0 ? '+' : '') + num(c.offset_ph, 2) + ' pH <span class="' + ov[0] + '">' + ov[1] + '</span>');
+    if (c.age_days !== null && c.age_days > 35) h += '<div class="warn">Over a month old: calibrate again.</div>';
+  }
+  if (c.msg) h += '<div class="note">Last: ' + esc(c.msg) + '</div>';
+  $('ph-last').innerHTML = h;
+
+  show('ph-idle', !ses);
+  show('ph-run', !!ses);
+  if (!ses) return;
+
+  var plan = ses.plan || [], got = ses.captured || [];
+  var done = ses.next === null;
+  $('ph-step').textContent = done ? 'All buffers captured: check the result' :
+    (plan.length ? 'Buffer ' + (got.length + 1) + ' of ' + plan.length + ': ' : '') + 'put the probe in the pH ' + num(ses.next, 2) + ' buffer';
+  show('ph-live', !done);
+  if (!done) {
+    $('ph-mv').textContent = num(s.ph_mv, 1);
+    var bar = $('ph-stab-bar'), txt;
+    if (s.ph_status === 'fault' || s.ph_status === 'no_adc') { bar.style.width = '0%'; bar.className = 'fill'; txt = '<span class="bad">No usable signal from the probe</span>'; }
+    else if (s.ph_history_s < 30) { bar.style.width = (s.ph_history_s / 30 * 100) + '%'; bar.className = 'fill'; txt = 'Watching the reading... ' + s.ph_history_s + ' of 30 s'; }
+    else if (s.ph_stable) { bar.style.width = '100%'; bar.className = 'fill ok'; txt = '<span class="good">Stable ✓</span> (moved ' + num(s.ph_range_mv, 1) + ' mV in 30 s)'; }
+    else { bar.style.width = Math.min(95, 1.5 / s.ph_range_mv * 100) + '%'; bar.className = 'fill'; txt = 'Settling: moved ' + num(s.ph_range_mv, 1) + ' mV in the last 30 s (needs 1.5 or less)'; }
+    $('ph-stab').innerHTML = txt;
+    $('ph-capture').disabled = !s.ph_stable;
+    if (fill || $('ph-t').value === '') $('ph-t').value = num(s.water_c, 1);
+    $('ph-tnote').textContent = 'Filled in from ' + SOURCE[s.water_c_source] + '. If that sensor is not in the buffer, measure the buffer and type its temperature: ' +
+      (ses.correct ? 'the buffer\'s pH is corrected for it from the standard tables, ' : '') + 'and it sets the temperature compensation.';
+  }
+  $('ph-captured').innerHTML = got.map(function(p, i) {
+    return '<div>✓ ' + (i + 1) + '. pH ' + num(p.nominal, 2) + ' buffer' + (Math.abs(p.b - p.nominal) > 0.0005 ? ' (' + num(p.b, 3) + ' at ' + num(p.t, 1) + ' °C)' : ' at ' + num(p.t, 1) + ' °C') + ' = ' + num(p.mv, 2) + ' mV</div>';
+  }).join('');
+  var pv = ses.preview;
+  if (pv) {
+    var sv2 = slopeVerdict(pv.slope_pct), ov2 = offsetVerdict(pv.offset_ph);
+    $('ph-preview').innerHTML = pv.ok
+      ? '<div class="result ok"><b>Result</b>' + row('Slope', num(pv.slope_pct, 1) + ' % <span class="' + sv2[0] + '">' + sv2[1] + '</span>') +
+        row('Offset', (pv.offset_ph > 0 ? '+' : '') + num(pv.offset_ph, 2) + ' pH <span class="' + ov2[0] + '">' + ov2[1] + '</span>') +
+        (pv.worst_ph !== null ? row('Fit', 'worst buffer off by ' + num(pv.worst_ph, 3) + ' pH' + (pv.worst_ph > 0.05 ? ' <span class="warn">- redo it?</span>' : '')) : '') +
+        (got.length === 1 ? '<div class="note">One buffer moves only the offset; the slope stays as it was.</div>' : '') + '</div>'
+      : '<div class="result bad"><b>Can\'t use this:</b> ' + esc(pv.msg) + '</div>';
+    show('ph-save', pv.ok);
+  } else {
+    $('ph-preview').innerHTML = '';
+    show('ph-save', false);
+  }
+  show('ph-redo', got.length > 0);
+}
+
+function phPlan() {
+  var n = $('ph-n').value, b;
+  if ($('ph-set').value === 'custom') {
+    var v7 = parseFloat($('ph-c7').value), v4 = parseFloat($('ph-c4').value), v10 = parseFloat($('ph-c10').value);
+    if (!(v7 > 0)) return null;
+    b = [v7, v4 > 0 ? v4 : null, v10 > 0 ? v10 : null];
+  } else b = PH_SETS[$('ph-set').value].slice();
+  var order = n === '3' ? [b[0], b[1], b[2]] : n === '2a' ? [b[0], b[2]] : n === '2b' ? [b[0], b[1]] : [b[0]];
+  return order.filter(function(x) { return x !== null; });
+}
+
+// ---------------------------------------------------------------- DO panel
+function renderDo(fill) {
+  var s = S, c = s.do_cal, ses = s.do_session;
+  $('do-now').textContent = s.do_ok ? num(s.do_mgl, 2) : '-';
+  $('do-detail').textContent = s.do_ok ? num(s.do_sat_pct, 1) + ' % saturation · ' + num(s.do_water_c, 1) + ' °C · raw saturation value ' + num(s.do_sat_raw, 4)
+    : 'not answering: ' + s.do_error + ' (' + s.do_ok_count + ' good, ' + s.do_fail_count + ' failed readings)';
+  var h = row('100 % point', c.air_done ? (c.air_date ? esc(c.air_date) : 'done (no date)') : 'not done from this board');
+  h += row('Zero point', c.zero_done ? (c.zero_date ? esc(c.zero_date) : 'done (no date)') : 'not done from this board');
+  h += row('Salinity', s.do_salinity_ppt === null ? 'not read yet' : s.do_salinity_ppt + ' ppt' + (s.do_salinity_ppt !== 0 ? ' <span class="warn">- 0 for fresh water</span>' : ''));
+  h += row('Air pressure', s.do_pressure_kpa === null ? 'not read yet' : num(s.do_pressure_kpa, 2) + ' kPa');
+  if (c.msg) h += '<div class="note">Last: ' + esc(c.msg) + '</div>';
+  $('do-last').innerHTML = h;
+  if (fill) {
+    $('do-sal').value = s.do_salinity_ppt === null ? '' : s.do_salinity_ppt;
+    $('do-kpa').value = s.do_pressure_kpa === null ? '' : s.do_pressure_kpa;
+    $('do-alt').value = '';
+  }
+
+  show('do-air-idle', !ses);
+  show('do-zero-idle', !ses);
+  show('do-run', !!ses);
+  show('do-run-sect', !!ses);
+  if (!ses) return;
+  $('do-step').textContent = ses.point === 'air' ? 'Calibrating the 100 % point: probe in moist air' : 'Calibrating the zero point: probe in the sulfite solution';
+  $('do-sat').textContent = s.do_ok ? num(s.do_sat_pct, 1) : '-';
+  $('do-run-detail').textContent = s.do_ok ? num(s.do_mgl, 2) + ' mg/L · ' + num(s.do_water_c, 1) + ' °C · closes by itself in ' + dur(ses.left_s) : 'the probe is not answering';
+  var bar = $('do-stab-bar'), txt;
+  if (!s.do_ok) { bar.style.width = '0%'; bar.className = 'fill'; txt = '<span class="bad">No reading</span>'; }
+  else if (s.do_history_n < 15) { bar.style.width = (s.do_history_n / 15 * 100) + '%'; bar.className = 'fill'; txt = 'Watching the reading... ' + s.do_history_n + ' of 15'; }
+  else if (s.do_stable) { bar.style.width = '100%'; bar.className = 'fill ok'; txt = '<span class="good">Stable ✓</span> (moved ' + num(s.do_range_pct, 1) + ' % in 30 s)'; }
+  else { bar.style.width = Math.min(95, 1 / s.do_range_pct * 100) + '%'; bar.className = 'fill'; txt = 'Settling: moved ' + num(s.do_range_pct, 1) + ' % in the last 30 s (needs 1 or less)'; }
+  $('do-stab').innerHTML = txt;
+  $('do-cal').disabled = !s.do_stable;
+  $('do-cal').textContent = ses.point === 'air' ? 'Calibrate 100 %' : 'Calibrate zero';
+}
+
+// ---------------------------------------------------------------- settings panel
+function renderSet() {
+  var s = S, phone = new Date();
+  $('clockinfo').innerHTML = row('Board', s.time ? esc(s.time) : '<span class="bad">not set</span>') + row('This phone', esc(localIso(phone).replace('T', ' ')));
+  $('devinfo').innerHTML = row('Firmware', 'ChinampaWaterSensor v' + s.firmware) + row('Up', dur(s.uptime_s) + ' (last start: ' + esc(s.reset) + ')') +
+    row('WiFi', 'SumpTrough, 192.168.4.50, ' + s.rssi + ' dBm') + row('Read by Chinampa', s.polls + ' times, last ' + ago(s.polled_age_s)) +
+    row('pH ADC (ADS1115 0x48)', s.ads ? 'ok' : '<span class="bad">not found</span>') + row('Clock chip (PCF8563)', s.rtc ? 'ok' : '<span class="bad">not found</span>') +
+    row('J15 temperature probe', s.j15_c === null ? 'not fitted' : num(s.j15_c, 2) + ' °C') + row('Board temperature', num(s.board_c, 1) + ' °C');
+}
+function pad(n) { return (n < 10 ? '0' : '') + n; }
+function localIso(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds()); }
+
+// ---------------------------------------------------------------- talking to the board
+function schedule() { clearTimeout(timer); timer = setTimeout(poll, open ? 2000 : 5000); }
+function poll() {
+  var x = new XMLHttpRequest();
+  x.open('GET', '/api/state?ui=1'); x.timeout = 8000;
+  x.onload = function() {
+    if (x.status != 200) return fail();
+    try { S = JSON.parse(x.responseText); } catch (e) { return fail(); }
+    failures = 0; $('offline').style.display = 'none'; render(); schedule();
+  };
+  x.onerror = x.ontimeout = fail;
+  x.send();
+}
+function fail() { if (++failures >= 2) $('offline').style.display = 'block'; schedule(); }
+
+// POST the action; the board queues it and answers {ok, id}. Then watch /api/state until its "action" is this id.
+function action(params, msgEl, done) {
+  var body = Object.keys(params).map(function(k) { return k + '=' + encodeURIComponent(params[k]); }).join('&');
+  var x = new XMLHttpRequest();
+  x.open('POST', '/api/action'); x.timeout = 8000;
+  x.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
+  msgEl.className = 'msg'; msgEl.textContent = 'Sending...';
+  function failed(t) { msgEl.className = 'msg err'; msgEl.textContent = t; if (done) done(false); }
+  x.onload = function() {
+    var r = {}; try { r = JSON.parse(x.responseText); } catch (e) {}
+    if (x.status != 200 || !r.ok) return failed(r.msg || 'Failed (' + x.status + ')');
+    msgEl.textContent = 'Working...';
+    waitFor(r.id, msgEl, done, Date.now() + 20000);
+  };
+  x.onerror = x.ontimeout = function() { failed('The board did not answer - try again'); };
+  x.send(body);
+}
+function waitFor(id, msgEl, done, until) {
+  var x = new XMLHttpRequest();
+  x.open('GET', '/api/state?ui=1'); x.timeout = 5000;
+  function again() {
+    if (Date.now() > until) { msgEl.className = 'msg err'; msgEl.textContent = 'No answer yet - check the page in a moment'; if (done) done(false); return; }
+    setTimeout(function() { waitFor(id, msgEl, done, until); }, 400);
+  }
+  x.onload = function() {
+    try { S = JSON.parse(x.responseText); } catch (e) { return again(); }
+    failures = 0; $('offline').style.display = 'none';
+    if (S.action && S.action.id >= id) {
+      var ok = S.action.id === id ? S.action.ok : true;
+      msgEl.className = ok ? 'msg' : 'msg err';
+      msgEl.textContent = S.action.id === id ? S.action.msg : 'Done';
+      if (done) done(ok);
+      render(); schedule();
+      return;
+    }
+    render(); again();
+  };
+  x.onerror = x.ontimeout = again;
+  x.send();
+}
+
+function openPanel(id) {
+  open = (id && open !== id) ? id : '';
+  ['p-set', 'p-ph', 'p-do'].forEach(function(p) { $(p).classList.toggle('show', p === open); });
+  ['ph-msg', 'do-msg', 'setmsg'].forEach(function(m) { $(m).textContent = ''; });
+  if (S) {
+    if (open === 'p-ph') { $('ph-t').value = ''; renderPh(true); }
+    if (open === 'p-do') renderDo(true);
+    if (open === 'p-set') renderSet();
+  }
+  window.scrollTo(0, 0);
+  schedule();
+}
+$('cog').onclick = function() { openPanel('p-set'); };
+Array.prototype.forEach.call(document.querySelectorAll('.open'), function(a) { a.onclick = function() { openPanel(a.getAttribute('data-panel')); }; });
+Array.prototype.forEach.call(document.querySelectorAll('.close'), function(b) { b.onclick = function() { openPanel(''); }; });
+
+// pH buttons
+$('ph-set').onchange = function() { show('ph-custom', this.value === 'custom'); };
+$('ph-start').onclick = function() {
+  var b = phPlan();
+  if (!b) { $('ph-msg').className = 'msg err'; $('ph-msg').textContent = 'Type at least the neutral buffer\'s value'; return; }
+  $('ph-t').value = '';
+  action({'do':'phstart', b:b.join(','), correct:$('ph-set').value === 'custom' ? 0 : 1}, $('ph-msg'));
+};
+function capture(force) {
+  var t = parseFloat($('ph-t').value);
+  if (isNaN(t)) { $('ph-msg').className = 'msg err'; $('ph-msg').textContent = 'Enter the buffer temperature'; return; }
+  action({'do':'phcapture', t:t, force:force ? 1 : 0}, $('ph-msg'), function(ok) { if (ok) $('ph-msg').textContent += ' - rinse the probe'; });
+}
+$('ph-capture').onclick = function() { capture(false); };
+$('ph-force').onclick = function() {
+  if (!confirm('The reading is still moving, so this point may be off. Capture it anyway?')) return;
+  capture(true);
+};
+$('ph-redo').onclick = function() { action({'do':'phredo'}, $('ph-msg')); };
+$('ph-save').onclick = function() { action({'do':'phsave'}, $('ph-msg')); };
+$('ph-cancel').onclick = function() {
+  if (!confirm('Cancel this calibration? The saved calibration stays as it is.')) return;
+  action({'do':'phcancel'}, $('ph-msg'));
+};
+$('ph-reset').onclick = function() {
+  if (!confirm('Forget the pH calibration and go back to DFRobot\'s typical values?\n\nOnly do this for a new probe.')) return;
+  action({'do':'phreset'}, $('ph-msg'));
+};
+
+// DO buttons
+Array.prototype.forEach.call(document.querySelectorAll('.do-start'), function(b) {
+  b.onclick = function() { action({'do':'dostart', point:b.getAttribute('data-point')}, $('do-msg')); };
+});
+function doCal(force) {
+  var point = S && S.do_session ? S.do_session.point : '';
+  var what = point === 'air' ? 'the 100 % point (the probe must be in moist air)' : 'the zero point (the probe must be in the sulfite solution)';
+  if (!confirm('Calibrate ' + what + '?\n\nThis changes the probe\'s own calibration.' + (force ? '\n\nThe reading is still moving, so the point may be off.' : ''))) return;
+  action({'do':'docal', point:point, force:force ? 1 : 0}, $('do-msg'));
+}
+$('do-cal').onclick = function() { doCal(false); };
+$('do-force').onclick = function() { doCal(true); };
+$('do-cancel').onclick = function() { action({'do':'dostop'}, $('do-msg')); };
+$('do-sal-save').onclick = function() { action({'do':'dosalinity', v:$('do-sal').value}, $('do-msg'), function(ok) { if (ok) refill = 'p-do'; }); };
+$('do-alt').oninput = function() {  // barometric formula, standard atmosphere
+  var m = parseFloat(this.value);
+  if (!isNaN(m)) $('do-kpa').value = (101.325 * Math.pow(1 - 2.25577e-5 * m, 5.25588)).toFixed(2);
+};
+$('do-kpa-save').onclick = function() { action({'do':'dopressure', v:$('do-kpa').value}, $('do-msg'), function(ok) { if (ok) refill = 'p-do'; }); };
+$('do-readset').onclick = function() { action({'do':'doreadsettings'}, $('do-msg'), function(ok) { if (ok) refill = 'p-do'; }); };
+
+// settings buttons
+$('settime').onclick = function() { action({'do':'settime', dt:localIso(new Date())}, $('setmsg')); };
+$('restart').onclick = function() { if (confirm('Restart the board?')) action({'do':'restart'}, $('setmsg')); };
+
+poll();
+</script>
+</body>
+</html>
