@@ -99,7 +99,7 @@ ol.steps { margin:4px 0 8px 0; padding-left:20px; font-size:15px; } ol.steps li 
 .net .nm { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .net .sg2 { color:var(--grey); font-size:13px; }
 .net .fas { font-size:13px; color:var(--grey); }
 #wifiicon { cursor:pointer; flex:0 0 auto; }
-.linkbar { flex-wrap:nowrap; } .linkbar #readby { min-width:0; } .linkbar #ssid { text-align:right; min-width:0; overflow-wrap:anywhere; }
+.linkbar #readby { flex:1 1 180px; } .linkbar .net2 { display:flex; align-items:center; gap:10px; margin-left:auto; }
 .msg { font-size:14px; margin-top:8px; min-height:1.2em; }
 .msg.err { color:var(--red); }
 .good { color:var(--green); font-weight:600; } .warn { color:#b07900; font-weight:600; } .bad { color:var(--red); font-weight:600; }
@@ -115,13 +115,20 @@ ol.steps { margin:4px 0 8px 0; padding-left:20px; font-size:15px; } ol.steps li 
   </header>
   <hr>
   <div id="offline">The water sensor is not answering - retrying</div>
-  <div class="linkbar"><span id="readby" style="flex:1"></span><span id="ssid">SumpTrough</span><a id="wifiicon" title="WiFi: choose the network"><i class="fas fa-wifi" style="font-size:20px"></i></a></div>
+  <div class="linkbar"><span id="readby" style="flex:1"></span><span class="net2"><span id="ssid">SumpTrough</span><a id="wifiicon" title="WiFi: choose the network"><i class="fas fa-wifi" style="font-size:20px"></i></a></span></div>
   <div class="pills" id="pills"></div>
 
   <!-- ================================================================ Settings (header cog) -->
   <div class="card panel" id="p-set">
     <div class="hd"><span>Settings</span><a class="close" title="Close">&times;</a></div>
     <div class="bd">
+      <div class="sect">Fish</div>
+      <p class="note">The fish in the tank sets the water temperature and dissolved oxygen it should have: the LEDs and the readings
+        are coloured by it.</p>
+      <div class="field"><label>Fish</label><select id="fish"></select></div>
+      <div id="fishinfo" class="note"></div>
+      <button class="btn" id="fish-save">Save</button>
+      <div class="msg" id="fishmsg"></div>
       <div class="sect">Clock</div>
       <div id="clockinfo"></div>
       <p class="note">The clock dates the calibrations (pH is due about monthly). It runs on the board's coin cell.</p>
@@ -360,13 +367,14 @@ function renderBoard(s) {
     $('lg' + j).setAttribute('opacity', LED_GLOW[c] ? '0.9' : '0');
   }
   var L = s.led_limits || {}, rng = function(a) { return a ? num(a[0], 1) + '-' + num(a[1], 1) : '?'; };
+  var why0 = s.fish_name ? ' (' + s.fish_name + ')' : '';
   var why = [
     'not fitted',
-    'green ' + num(L.do_green_mgl, 0) + ' mg/L or more · yellow ' + num(L.do_yellow_mgl, 0) + '-' + num(L.do_green_mgl, 0) + ' · red below ' + num(L.do_yellow_mgl, 0) + ' · cyan: probe not answering',
+    'green ' + num(L.do_green_mgl, 0) + ' mg/L or more · yellow ' + num(L.do_yellow_mgl, 0) + '-' + num(L.do_green_mgl, 0) + ' · red below ' + num(L.do_yellow_mgl, 0) + why0 + ' · cyan: probe not answering',
     'not fitted',
     'green ' + rng(L.ph_green) + ' · yellow ' + rng(L.ph_yellow) + ' · red outside · cyan: no probe or no signal',
     'not fitted',
-    'green ' + rng(L.t_green) + ' °C · yellow ' + rng(L.t_yellow) + ' · red outside · cyan: no sensor (25 °C assumed)',
+    'green ' + rng(L.t_green) + ' °C · yellow ' + rng(L.t_yellow) + ' · red outside' + why0 + ' · cyan: no sensor (25 °C assumed)',
     s.tank_fitted ? 'green: readings arriving · cyan: none' : 'not read by this board (the FishTank Daffodil has it for now)',
     'green: on the WiFi (' + esc(s.ssid || 'SumpTrough') + ') · red: not connected',
     'blue: Chinampa read this board in the last 2 min',
@@ -432,7 +440,7 @@ function render() {
   else if (s.ph_cal.age_days !== null) pill(s.ph_cal.age_days > 35 ? 'amber' : 'green', 'pH calibrated ' + Math.floor(s.ph_cal.age_days) + ' d ago');
   if (s.tank_fitted && !s.tank_ok) pill('red', 'Tank level: no reading');
   if (!s.do_ok) pill('red', 'DO probe not answering');
-  else pill(s.do_mgl >= 5 ? 'green' : (s.do_mgl >= 3 ? 'amber' : 'red'), 'DO ' + num(s.do_mgl, 1) + ' mg/L');
+  else pill(doClass(s), 'DO ' + num(s.do_mgl, 1) + ' mg/L');
   if (!s.time) pill('amber', 'Clock not set');
   if (s.ph_session) pill('blue', 'pH calibration in progress');
   if (s.do_session) pill('blue', 'DO calibration in progress');
@@ -456,7 +464,7 @@ function render() {
   // DO card
   $('do-v').innerHTML = s.do_ok ? num(s.do_mgl, 2) + '<small> mg/L</small>' : '-';
   $('do-s').textContent = s.do_ok ? num(s.do_sat_pct, 0) + ' % saturation' : 'not answering: ' + s.do_error;
-  $('do-s').style.color = s.do_ok ? COLOR[s.do_mgl >= 5 ? 'green' : (s.do_mgl >= 3 ? 'amber' : 'red')] : COLOR.red;
+  $('do-s').style.color = s.do_ok ? COLOR[doClass(s)] : COLOR.red;
   $('do-f').textContent = s.do_ok ? 'probe at ' + num(s.do_water_c, 1) + ' °C · read ' + ago(s.do_age_s) : 'last reading ' + ago(s.do_age_s);
 
   renderBoard(s);
@@ -598,8 +606,19 @@ function renderDo(fill) {
 }
 
 // ---------------------------------------------------------------- settings panel
-function renderSet() {
+function doClass(s) { var L = s.led_limits || {}; return s.do_mgl >= (L.do_green_mgl || 5) ? 'green' : (s.do_mgl >= (L.do_yellow_mgl || 3) ? 'amber' : 'red'); }
+function fishInfo(s) {
+  var L = s.led_limits || {};
+  return esc(s.fish_name) + ': water ' + num(L.t_green[0], 0) + '-' + num(L.t_green[1], 0) + ' °C (borderline ' + num(L.t_yellow[0], 0) + '-' + num(L.t_yellow[1], 0) +
+    ' °C), dissolved oxygen ' + num(L.do_green_mgl, 0) + ' mg/L and up (borderline from ' + num(L.do_yellow_mgl, 0) + ').';
+}
+function renderSet(fill) {
   var s = S, phone = new Date();
+  if (fill || !$('fish').options.length) {
+    $('fish').innerHTML = (s.fish_options || []).map(function(f) { return '<option value="' + esc(f.key) + '">' + esc(f.name) + '</option>'; }).join('');
+    $('fish').value = s.fish;
+  }
+  $('fishinfo').innerHTML = 'Now: ' + fishInfo(s);
   $('clockinfo').innerHTML = row('Board', s.time ? esc(s.time) : '<span class="bad">not set</span>') + row('This phone', esc(localIso(phone).replace('T', ' ')));
   $('devinfo').innerHTML = row('Firmware', 'ChinampaWaterSensor v' + s.firmware) + row('Up', dur(s.uptime_s) + ' (last start: ' + esc(s.reset) + ')') +
     row('WiFi', esc(s.ssid || 'SumpTrough') + ', ' + esc(s.ip || 'not connected') + ', ' + s.rssi + ' dBm') + row('Read by Chinampa', s.polls + ' times, last ' + ago(s.polled_age_s)) +
@@ -713,17 +732,18 @@ function waitFor(id, msgEl, done, until) {
 function openPanel(id) {
   open = (id && open !== id) ? id : '';
   ['p-set', 'p-ph', 'p-do', 'p-wifi'].forEach(function(p) { $(p).classList.toggle('show', p === open); });
-  ['ph-msg', 'do-msg', 'setmsg', 'wf-msg'].forEach(function(m) { $(m).textContent = ''; });
+  ['ph-msg', 'do-msg', 'setmsg', 'wf-msg', 'fishmsg'].forEach(function(m) { $(m).textContent = ''; });
   if (S) {
     if (open === 'p-ph') { $('ph-t').value = ''; renderPh(true); }
     if (open === 'p-do') renderDo(true);
-    if (open === 'p-set') renderSet();
+    if (open === 'p-set') renderSet(true);
     if (open === 'p-wifi') { $('wf-pass').value = ''; renderWifi(); }
   }
   window.scrollTo(0, 0);
   schedule();
 }
 $('cog').onclick = function() { openPanel('p-set'); };
+$('fish-save').onclick = function() { action({'do':'setfish', v:$('fish').value}, $('fishmsg'), function(ok) { if (ok) renderSet(true); }); };
 $('wifiicon').onclick = function() { openPanel('p-wifi'); };
 Array.prototype.forEach.call(document.querySelectorAll('.open'), function(a) { a.onclick = function() { openPanel(a.getAttribute('data-panel')); }; });
 Array.prototype.forEach.call(document.querySelectorAll('.close'), function(b) { b.onclick = function() { openPanel(''); }; });

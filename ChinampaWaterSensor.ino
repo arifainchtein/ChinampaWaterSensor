@@ -41,8 +41,8 @@
 #include "WebPage.h"  // the web page, gzipped (build_web.py from web/index.html)
 #include "SketchTypes.h"  // CalFit, WebActionRequest, LedColor
 
-// Firmware version: the release number ProjectWallLabelMaker cuts (GitHub release / tag), as Chinampa - add 1 with
-// every exported release. Answered to GetFirmware and printed at boot.
+// Firmware version: the release number ProjectWallLabelMaker cuts (GitHub release / tag), as Chinampa; set in
+// Version.h by tools/next_version.sh after every release commit. Answered to GetFirmware and printed at boot.
 // 1 = 2026-12-16: pH (DFRobot V2 on the ADS1115) + DO (Renke, RS485) over the Sump's WiFi; web page (async server,
 //     as Chinampa) with calibration wizards for pH (1-3 buffers, buffer temperature tables, preview before saving)
 //     and DO (100 % and zero points, salinity, air pressure); /api/state for Chinampa; Paula's serial commands.
@@ -55,8 +55,12 @@
 //     water C bottom right; TDS / EC / ORP (left column, not fitted) dark.
 // 4 = 2026-12-16: DO on the ORP display (bottom left): Build 1's top-row display driver has SDA/SCL swapped; EC
 //     display kept for the RS485 EC probe. Tank level switched off (TANK_LEVEL_FITTED): it stays on the FishTank
-//     Daffodil for now. MbRead / MbWrite for mapping new RS485 probes.
-#define FIRMWARE_VERSION 4
+//     Daffodil for now. MbRead / MbWrite for mapping new RS485 probes. The fish is a setting (silver perch, rainbow
+//     trout): it sets the water temperature and DO bands.
+// 6 = release 6 (2026-12-16): from here on FIRMWARE_VERSION is the factory's release number, kept in Version.h by
+//     tools/next_version.sh (git post-commit hook) - it can no longer drift from the release (1-5 above were 1-4).
+//     The fish is a setting (silver perch, rainbow trout); MbRead / MbWrite.
+#include "Version.h"  // FIRMWARE_VERSION
 #define FIRMWARE_BUILD_TIME __DATE__ " " __TIME__
 
 // ---------------------------------------------------------------- pins
@@ -85,16 +89,48 @@ const IPAddress MY_IP(192, 168, 4, 50), GATEWAY_IP(192, 168, 4, 1), SUBNET_MASK(
 const IPAddress AP_IP(192, 168, 50, 1), AP_MASK(255, 255, 255, 0);  // the board's own network (not 192.168.4.x: the Sump's)
 #define POLLED_RECENTLY_MS 120000UL
 // LED colours (see computeLeds)
-#define LED_DO_GREEN_MGL 5.0f
-#define LED_DO_YELLOW_MGL 3.0f
 #define LED_PH_GREEN_LO 6.8f
 #define LED_PH_GREEN_HI 7.2f
 #define LED_PH_YELLOW_LO 6.5f
 #define LED_PH_YELLOW_HI 8.5f
-#define LED_T_GREEN_LO 20.0f
-#define LED_T_GREEN_HI 30.0f
-#define LED_T_YELLOW_LO 16.0f
-#define LED_T_YELLOW_HI 32.0f
+// The fish in the tank sets the water temperature and DO bands (page: Settings > Fish; serial SetFish#<key>; NVS
+// "cws"/"fish"). Green = good, yellow = borderline, red = bad; yellow runs from the yellow limit to the green one.
+//   silver perch (Bidyanus bidyanus): best growth about 23-28 C, eat less below 20, stressed above about 31;
+//                 fine at 5 mg/L DO and up, stressed below 3
+//   rainbow trout (Oncorhynchus mykiss): cold water, best about 12-18 C, stressed above about 21 (lethal near 25);
+//                 need 7 mg/L DO and up, stressed below 5
+const FishProfile FISH[] = {
+  { "silverperch", "Silver perch", 22.0f, 28.0f, 18.0f, 31.0f, 5.0f, 3.0f },
+  { "trout", "Rainbow trout", 12.0f, 18.0f, 8.0f, 21.0f, 7.0f, 5.0f },
+};
+const int FISH_COUNT = sizeof(FISH) / sizeof(FISH[0]);
+int fishIndex = 0;  // silver perch until set
+const FishProfile &fish() { return FISH[fishIndex]; }
+
+void loadFish() {
+  Preferences p;
+  p.begin("cws", true);
+  String k = p.isKey("fish") ? p.getString("fish", "") : "";
+  p.end();
+  fishIndex = 0;
+  for (int i = 0; i < FISH_COUNT; i++) if (k == FISH[i].key) fishIndex = i;
+}
+
+String setFish(const String &key) {
+  for (int i = 0; i < FISH_COUNT; i++) {
+    if (key.equalsIgnoreCase(FISH[i].key)) {
+      fishIndex = i;
+      Preferences p;
+      p.begin("cws", false);
+      p.putString("fish", FISH[i].key);
+      p.end();
+      return "Ok-SetFish-" + String(FISH[i].name);
+    }
+  }
+  String keys = "";
+  for (int i = 0; i < FISH_COUNT; i++) keys += String(i ? " | " : "") + FISH[i].key;
+  return "Failure-SetFish-SetFish#<" + keys + ">";
+}
 
 // ---------------------------------------------------------------- pH
 #define ADS_PH_ADDRESS 0x48
@@ -1192,6 +1228,7 @@ String runAction(const WebActionRequest &a) {
   if (a.what == "doreadsettings") { doReadSettings(); return doSalinity >= 0 ? "Ok-DO-settings read from the probe" : "Failure-DO-the probe did not answer"; }
   if (a.what == "settime") return setClock(a.dt) ? "Ok-SetTime-clock set to " + nowText() : String("Failure-SetTime-not a valid date and time");
   if (a.what == "restart") { restartAtMs = millis() + 1500; return "Ok-Restart-restarting: reload the page in 10 s"; }
+  if (a.what == "setfish") return setFish(a.v);
   if (a.what == "wifiscan") {
     if (!scanRunning) { WiFi.scanNetworks(true); scanRunning = true; }
     return "Ok-WiFi-scanning";
@@ -1403,9 +1440,9 @@ Adafruit_NeoPixel leds(NUM_LEDS, PIN_LEDS, NEO_GRB + NEO_KHZ800);
 // it is bad, cyan = NO reading (sensor missing, not answering, no probe). Off = not fitted / nothing to say.
 // LED1 is top left, LED2 top right, LED3 middle left ... (the chain order, the front's reading order):
 //   LED1 TDS, LED3 EC, LED5 ORP: not fitted, off
-//   LED2 DO:    green >= 5 mg/L, yellow 3-5, red below 3; cyan no reading
+//   LED2 DO:    by the fish (see FISH): silver perch green >= 5 mg/L, yellow 3-5, red below 3; cyan no reading
 //   LED4 pH:    green 6.8-7.2, yellow 6.5-6.8 and 7.2-8.5, red outside 6.5-8.5; cyan no probe / fault / no ADC
-//   LED6 water: green 20-30 C, yellow 16-20 and 30-32, red outside; cyan no sensor (25 C assumed)
+//   LED6 water: by the fish (see FISH): silver perch green 22-28 C, yellow 18-22 / 28-31; cyan no sensor (25 C assumed)
 //   WATER LEVEL group, LED7 top left, LED8 top right, LED9 bottom left, LED10 bottom right:
 //     LED7 level sensor (green reading, cyan none), LED8 WiFi (green joined / red not),
 //     LED9 read by Chinampa in the last 2 min (blue / off), LED10 calibration open (blue), clock not set (yellow)
@@ -1422,9 +1459,9 @@ LedColor band(float v, float greenLo, float greenHi, float yellowLo, float yello
 
 void computeLeds() {
   for (int i = 0; i < NUM_LEDS; i++) ledState[i] = LED_OFF;
-  ledState[1] = doFresh() ? band(doMgL, LED_DO_GREEN_MGL, 1000, LED_DO_YELLOW_MGL, 1000) : LED_CYAN;
+  ledState[1] = doFresh() ? band(doMgL, fish().doGreen, 1000, fish().doYellow, 1000) : LED_CYAN;
   ledState[3] = phFault() ? LED_CYAN : band(ph, LED_PH_GREEN_LO, LED_PH_GREEN_HI, LED_PH_YELLOW_LO, LED_PH_YELLOW_HI);
-  ledState[5] = strcmp(waterSource, "default") == 0 ? LED_CYAN : band(waterC, LED_T_GREEN_LO, LED_T_GREEN_HI, LED_T_YELLOW_LO, LED_T_YELLOW_HI);
+  ledState[5] = strcmp(waterSource, "default") == 0 ? LED_CYAN : band(waterC, fish().tGreenLo, fish().tGreenHi, fish().tYellowLo, fish().tYellowHi);
   ledState[6] = !TANK_LEVEL_FITTED ? LED_OFF : (tankFresh() ? LED_GREEN : LED_CYAN);
   ledState[7] = WiFi.status() == WL_CONNECTED ? LED_GREEN : LED_RED;
   ledState[8] = lastPolledMs && millis() - lastPolledMs < POLLED_RECENTLY_MS ? LED_BLUE : LED_OFF;
@@ -1451,13 +1488,17 @@ void addFrontPanel(JsonDocument &d) {
   JsonArray l = d["leds"].to<JsonArray>();
   for (int i = 0; i < NUM_LEDS; i++) l.add(LED_COLOR_NAMES[ledState[i]]);
   JsonObject lim = d["led_limits"].to<JsonObject>();
-  lim["do_green_mgl"] = LED_DO_GREEN_MGL;
-  lim["do_yellow_mgl"] = LED_DO_YELLOW_MGL;
+  lim["do_green_mgl"] = fish().doGreen;
+  lim["do_yellow_mgl"] = fish().doYellow;
   JsonArray a;
   a = lim["ph_green"].to<JsonArray>(); a.add(LED_PH_GREEN_LO); a.add(LED_PH_GREEN_HI);
   a = lim["ph_yellow"].to<JsonArray>(); a.add(LED_PH_YELLOW_LO); a.add(LED_PH_YELLOW_HI);
-  a = lim["t_green"].to<JsonArray>(); a.add(LED_T_GREEN_LO); a.add(LED_T_GREEN_HI);
-  a = lim["t_yellow"].to<JsonArray>(); a.add(LED_T_YELLOW_LO); a.add(LED_T_YELLOW_HI);
+  a = lim["t_green"].to<JsonArray>(); a.add(fish().tGreenLo); a.add(fish().tGreenHi);
+  a = lim["t_yellow"].to<JsonArray>(); a.add(fish().tYellowLo); a.add(fish().tYellowHi);
+  d["fish"] = fish().key;
+  d["fish_name"] = fish().name;
+  JsonArray fo = d["fish_options"].to<JsonArray>();
+  for (int i = 0; i < FISH_COUNT; i++) { JsonObject o = fo.add<JsonObject>(); o["key"] = FISH[i].key; o["name"] = FISH[i].name; }
 }
 
 // ---------------------------------------------------------------- serial commands
@@ -1476,6 +1517,7 @@ String field(const String &s, int n) {
 
 void printStatus() {
   Serial.printf("ChinampaWaterSensor firmware %d, up %lu s, last reset: %s\n", FIRMWARE_VERSION, millis() / 1000, resetReasonText());
+  Serial.printf("fish: %s (water %.0f-%.0f C, DO %.0f mg/L and up)\n", fish().name, fish().tGreenLo, fish().tGreenHi, fish().doGreen);
   Serial.printf("clock: %s\n", timeValid ? nowText().c_str() : (rtcPresent ? "NOT SET (SetTime)" : "no RTC found, NOT SET (SetTime)"));
   if (WiFi.status() == WL_CONNECTED)
     Serial.printf("WiFi: %s as %s, RSSI %d dBm, read %lu times, last %s\n", wifiSsid.c_str(), WiFi.localIP().toString().c_str(), WiFi.RSSI(), (unsigned long)pollCount,
@@ -1584,6 +1626,7 @@ void printHelp() {
   Serial.println("SetTime#YYYY-MM-DD HH:MM:SS (local time)");
   Serial.println("pH calibration: CalPh#<buffer pH>[#<buffer temperature C>][#force] for each buffer (1-3), then CalSave | CalClear | CalReset");
   Serial.println("DO probe: DoRead | DoSalinity#<ppt> (0 for fresh water) | DoPressure#<kPa> | DoGetSettings | DoCalibrate#air|zero[#force] | DoFind (search every baud rate)");
+  Serial.println("Fish: SetFish#silverperch | SetFish#trout (sets the water temperature and DO bands)");
   Serial.println("Any RS485 probe: MbRead#<address>#<register>#<count> | MbWrite#<address>#<register>#<value> (decimal or 0x..)");
   Serial.println("WiFi: ConfigWifiSTA#<ssid>#<password>#<hostname> (another network, DHCP) | ConfigWifiSTA#SumpTrough## (back to the Sump, 192.168.4.50)");
   Serial.println("Web: http://192.168.4.50/ (page with the calibration wizards), /api/state (JSON)");
@@ -1660,6 +1703,8 @@ void handleCommand(String line) {
     p.putUInt("PeriodSeconds", field(line, 3).toInt());
     p.end();
     Serial.println("Ok-SetSecret");
+  } else if (c.equalsIgnoreCase("SetFish")) {
+    Serial.println(setFish(field(line, 1)));
   } else if (c.equalsIgnoreCase("SetDeviceName")) {
     nvsPutString("DeviceSenInf", "devicename", field(line, 1));
     loadDeviceNames();
@@ -1700,6 +1745,7 @@ void setup() {
   setupClock();
   loadCalibration();
   loadDoCalDates();
+  loadFish();
   loadDeviceNames();
   setupPh();
   initDisplays();
