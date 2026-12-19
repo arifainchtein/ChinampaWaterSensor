@@ -22,7 +22,9 @@
 //
 // Pins (ChinampaSensorBoard schematic): RS485 RX 16 / TX 17 / DE+RE 26, I2C 21/22 (5 V side via BSS138:
 // ADS1115 U5 0x48, U4 0x49, HT16K33 0x70 0x71 0x72; 3.3 V side: PCF8563 RTC 0x51), WS2812 data GPIO4 (10 LEDs),
-// board DS18B20 GPIO27, J15 water DS18B20 GPIO19, USB1 power GPIO23.
+// board DS18B20 GPIO27, J15 water DS18B20 GPIO19, USB1 power GPIO23 (low = on: the ESP32-CAM, see "the camera on USB1").
+// The microSD socket J13 (SPI: SCLK 14, MISO 12, MOSI 13, CS 15) is not used: GPIO12 is a boot strapping pin, and a
+// card that pulls it high at reset would select 1.8 V flash. The camera sends its pictures to the greenhouse Teleonome.
 
 #include <Arduino.h>
 #include <Wire.h>
@@ -38,6 +40,8 @@
 #include <esp_task_wdt.h>
 #include <time.h>
 #include <sys/time.h>
+#include <esp_sntp.h>
+#include <totp.h>  // arduino_totp: the packet codes (TOTP, RFC 6238)
 #include "WebPage.h"  // the web page, gzipped (build_web.py from web/index.html)
 #include "SketchTypes.h"  // CalFit, WebActionRequest, LedColor
 
@@ -60,6 +64,9 @@
 // 6 = release 6 (2026-12-16): the IP address on the four working displays for 10 s each minute. From here on FIRMWARE_VERSION is the factory's release number, kept in Version.h by
 //     tools/next_version.sh (git post-commit hook) - it can no longer drift from the release (1-5 above were 1-4).
 //     The fish is a setting (silver perch, rainbow trout); MbRead / MbWrite.
+// 8 = GetSensorData (+ GET /api/sensordata), TOTP packet codes (SetSecret, GetCommandCode, VerifyUserCode), real UTC clock with
+//     SetTimezone and NTP (not on the Sump WiFi), and USB1 5 V power for a camera (an ESP32-CAM, FishTankCam): switched from the page's USB1 power card or Cam#on|off
+//     (kept in NVS). The board only powers it: the camera sends its pictures to the greenhouse Teleonome itself.
 #include "Version.h"  // FIRMWARE_VERSION
 #define FIRMWARE_BUILD_TIME __DATE__ " " __TIME__
 
@@ -181,10 +188,14 @@ String setFish(const String &key) {
 bool debug = false;  // debug#1 / debug#0: running output. Off at every boot.
 
 // ---------------------------------------------------------------- clock (PCF8563 at 0x51)
-// The RTC holds local wall time (as the other Chinampa boards). The ESP32's clock runs on TZ UTC0 with the same
-// numbers, so time()/gmtime() give local time.
+// The RTC holds local wall time (as the other Chinampa boards). The ESP32's own clock is real UTC (time()) with the
+// timezone rule below (SetTimezone#<rule>, default Australian Eastern with daylight saving); nowEpoch() is the same
+// moment as local wall-clock seconds, which is what the page, the calibration dates and timeText() use. The packet
+// codes (TOTP) need the real UTC. With internet (not on the Sump's own WiFi) the clock is set from NTP and the RTC
+// follows it; without, the RTC or the page's "set the clock" button sets it.
 #define RTC_ADDRESS 0x51
 bool rtcPresent = false, timeValid = false;
+String tzRule = "AEST-10AEDT,M10.1.0,M4.1.0/3";  // NVS cws/tz
 
 uint8_t bcd2dec(uint8_t v) { return (v >> 4) * 10 + (v & 0x0F); }
 uint8_t dec2bcd(uint8_t v) { return ((v / 10) << 4) | (v % 10); }
@@ -220,8 +231,26 @@ bool rtcWrite(const struct tm &t) {
   return Wire.endTransmission() == 0;
 }
 
+// The moment utc as local wall-clock seconds (what gmtime_r() then prints as the local time).
+time_t localOf(time_t utc) {
+  struct tm lt;
+  localtime_r(&utc, &lt);
+  long y = lt.tm_year + 1900, m = lt.tm_mon + 1, d = lt.tm_mday;
+  y -= m <= 2;
+  long era = (y >= 0 ? y : y - 399) / 400;
+  long yoe = y - era * 400;
+  long doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+  long doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  long days = era * 146097 + doe - 719468;
+  return (time_t)(days * 86400L + lt.tm_hour * 3600L + lt.tm_min * 60L + lt.tm_sec);
+}
+
 void setupClock() {
-  setenv("TZ", "UTC0", 1);
+  Preferences zp;
+  zp.begin("cws", true);
+  if (zp.isKey("tz")) tzRule = zp.getString("tz", tzRule);
+  zp.end();
+  setenv("TZ", tzRule.c_str(), 1);
   tzset();
   Wire.beginTransmission(RTC_ADDRESS);
   rtcPresent = Wire.endTransmission() == 0;
@@ -232,6 +261,7 @@ void setupClock() {
   Wire.endTransmission();
   struct tm t;
   if (rtcRead(t) && t.tm_year >= 124) {
+    t.tm_isdst = -1;  // the RTC holds local wall time: mktime() turns it into UTC
     struct timeval tv = { mktime(&t), 0 };
     settimeofday(&tv, nullptr);
     timeValid = true;
@@ -246,7 +276,8 @@ bool setClock(const String &s) {
   struct tm t;
   memset(&t, 0, sizeof(t));
   t.tm_year = y - 1900; t.tm_mon = mo - 1; t.tm_mday = d; t.tm_hour = h; t.tm_min = mi; t.tm_sec = se;
-  time_t e = mktime(&t);  // also fills tm_wday
+  t.tm_isdst = -1;
+  time_t e = mktime(&t);  // local wall time -> UTC; also fills tm_wday
   struct timeval tv = { e, 0 };
   settimeofday(&tv, nullptr);
   timeValid = true;
@@ -263,8 +294,15 @@ String timeText(time_t e) {
   return b;
 }
 
-String nowText() { return timeValid ? timeText(time(nullptr)) : ""; }
-uint32_t nowEpoch() { return timeValid ? (uint32_t)time(nullptr) : 0; }
+String nowText() { return timeValid ? timeText(localOf(time(nullptr))) : ""; }
+uint32_t nowEpoch() { return timeValid ? (uint32_t)localOf(time(nullptr)) : 0; }  // local wall-clock seconds
+uint32_t utcEpoch() { return timeValid ? (uint32_t)time(nullptr) : 0; }           // real Unix time (packet codes)
+
+// NTP (when the board's WiFi has internet): sets the system clock; loop() then writes the RTC.
+volatile bool ntpGot = false;
+bool ntpStarted = false;
+void ntpCallback(struct timeval *tv) { ntpGot = true; }
+
 
 // ---------------------------------------------------------------- fish tank level (A02YYUW)
 // Replaces the FishTank Daffodil's LoRa reading (often stale, leaving Chinampa's solenoid shut): the same sensor,
@@ -750,7 +788,7 @@ float slopeAt(float tC) { return cal.slope25 * (tC + 273.15f) / 298.15f; }
 float slopePct() { return cal.slope25 / PH_NOMINAL_SLOPE_MV * 100.0f; }
 float offsetPh(float e7) { return (e7 - PH_NOMINAL_E7_MV) / -PH_NOMINAL_SLOPE_MV; }  // how far pH 7 sits from nominal, in pH
 float phFromMv(float mv, float tC) { return 7.0f + (mv - cal.e7Mv) / slopeAt(tC); }
-float calAgeDays() { return (cal.points && cal.when && timeValid) ? (time(nullptr) - (time_t)cal.when) / 86400.0f : NAN; }
+float calAgeDays() { return (cal.points && cal.when && timeValid) ? ((time_t)nowEpoch() - (time_t)cal.when) / 86400.0f : NAN; }
 
 void updatePh() {
   static uint32_t last = 0;
@@ -1007,6 +1045,25 @@ String configWifiSta(const String &ssid, const String &pass, const String &host,
   return "Ok-ConfigWifiSTA-" + ssid + (wifiOnSump() ? " (the Sump: 192.168.4.50)" : " (DHCP: Status shows the address once joined)");
 }
 
+// NTP once the board has a network with internet (not the Sump's own WiFi); the RTC follows each NTP time.
+void serviceClock() {
+  if (!ntpStarted && WiFi.status() == WL_CONNECTED && !wifiOnSump()) {
+    sntp_set_time_sync_notification_cb(ntpCallback);
+    configTzTime(tzRule.c_str(), "pool.ntp.org", "time.google.com");
+    ntpStarted = true;
+  }
+  if (ntpGot) {
+    ntpGot = false;
+    timeValid = true;
+    if (rtcPresent) {
+      time_t now = time(nullptr);
+      struct tm t;
+      localtime_r(&now, &t);
+      rtcWrite(t);
+    }
+  }
+}
+
 void checkWifi() {
   bool up = WiFi.status() == WL_CONNECTED;
   if (up != wifiWasUp) {
@@ -1073,6 +1130,54 @@ template <typename T> void putTime(T d, const char *key, uint32_t e) {
   else d[key] = nullptr;
 }
 
+// ---------------------------------------------------------------- the camera on USB1
+// USB1 is a USB-A socket that only carries 5 V (its D+ / D- are not connected): Q6, an SI2301 P-FET, switches the
+// 5 V, and its gate is driven through R15 from GPIO23. GPIO low = on. GPIO high would not turn the SI2301 fully
+// off, so off = the pin as an input (R16 pulls the gate to 5 V). See Chinampa2SensorBoard usbPower().
+// The camera (an ESP32-CAM, FishTankCam) talks to the greenhouse Teleonome, not to this board: this only powers it.
+// Camera power is a setting (NVS cws/cam): the page's Camera card, or Cam#on|off over serial.
+bool camPower = false;
+uint32_t camPowerSinceMs = 0;
+
+void usbPower(bool on) {
+  camPower = on;
+  if (on) {
+    digitalWrite(PIN_USB_POWER, LOW);  // the level first, so the pin never drives high on the way
+    pinMode(PIN_USB_POWER, OUTPUT);
+    camPowerSinceMs = millis();
+  } else {
+    pinMode(PIN_USB_POWER, INPUT);
+  }
+}
+
+void loadCamPower() {
+  Preferences p;
+  p.begin("cws", true);
+  bool on = p.isKey("cam") ? p.getBool("cam", false) : false;
+  p.end();
+  usbPower(on);
+}
+
+String setCamPower(bool on) {
+  usbPower(on);
+  Preferences p;
+  p.begin("cws", false);
+  p.putBool("cam", on);
+  p.end();
+ return on ? "Ok-Cam-camera on (USB1 5 V on)" : "Ok-Cam-camera off (USB1 5 V off)";
+}
+
+void addCamJson(JsonDocument &d) {
+  JsonObject c = d["cam"].to<JsonObject>();
+  c["power"] = camPower;
+  if (camPower) c["on_s"] = (millis() - camPowerSinceMs) / 1000; else c["on_s"] = nullptr;
+}
+
+void printCamStatus() {
+  if (!camPower) Serial.println("camera: off (USB1 5 V off; Cam#on)");
+  else Serial.printf("camera: USB1 5 V on for %lu s\n", (millis() - camPowerSinceMs) / 1000);
+}
+
 void addFrontPanel(JsonDocument &d);  // further down, next to the displays and LEDs
 
 String stateJson() {
@@ -1080,6 +1185,7 @@ String stateJson() {
   d["device"] = "ChinampaWaterSensor";
   d["name"] = deviceName.length() ? deviceName : String("Chinampa Water");
   d["firmware"] = FIRMWARE_VERSION;
+  d["utc"] = utcEpoch();  // real Unix time, 0 = the clock is not set
   d["uptime_s"] = millis() / 1000;
   if (timeValid) d["time"] = nowText();
   else d["time"] = nullptr;
@@ -1196,6 +1302,7 @@ String stateJson() {
   }
 
   putNum(d, "board_c", boardC, 1);
+  addCamJson(d);
   addFrontPanel(d);
   JsonObject act = d["action"].to<JsonObject>();
   act["id"] = lastActionId;
@@ -1232,6 +1339,7 @@ String runAction(const WebActionRequest &a) {
   if (a.what == "settime") return setClock(a.dt) ? "Ok-SetTime-clock set to " + nowText() : String("Failure-SetTime-not a valid date and time");
   if (a.what == "restart") { restartAtMs = millis() + 1500; return "Ok-Restart-restarting: reload the page in 10 s"; }
   if (a.what == "setfish") return setFish(a.v);
+  if (a.what == "campower") return setCamPower(a.v == "1");
   if (a.what == "wifiscan") {
     if (!scanRunning) { WiFi.scanNetworks(true); scanRunning = true; }
     return "Ok-WiFi-scanning";
@@ -1276,6 +1384,22 @@ void serviceWeb() {
 // ---- the web task: these run in AsyncTCP's task, so they only copy and queue
 String postArg(AsyncWebServerRequest *r, const char *name) { return r->hasParam(name, true) ? r->getParam(name, true)->value() : String(""); }
 
+// GetSensorData: the readings as one '#' line, the same on the serial port (RS485 later) and at GET /api/sensordata.
+// Fields, APPEND ONLY (never reorder): 0 deviceTypeId, 1 serialNumber, 2 utc (Unix seconds, empty = clock not set),
+// 3 firmware, 4 pH, 5 pH mV, 6 water temperature C, 7 tank level cm, 8 DO mg/L, 9 DO % saturation, 10 board C,
+// 11 WiFi RSSI, 12 IP address, 13 uptime s. A reading that is not available is an empty field.
+String sensorDataLine(const String &json) {
+  JsonDocument d;
+  if (deserializeJson(d, json)) return "";
+  auto num = [&d](const char *k, int dec) -> String { return d[k].isNull() ? String("") : String(d[k].as<float>(), dec); };
+  String l = "ChinampaWaterSensor#" + serialNumber() + "#";
+  l += d["utc"].as<unsigned long>() ? String(d["utc"].as<unsigned long>()) : String("");
+  l += "#" + String(d["firmware"].as<int>()) + "#" + num("ph", 2) + "#" + num("ph_mv", 2) + "#" + num("water_c", 2) + "#" + num("tank_cm", 1) +
+       "#" + num("do_mgl", 2) + "#" + num("do_sat_pct", 1) + "#" + num("board_c", 1) + "#" + String(d["rssi"].as<int>()) + "#" + d["ip"].as<String>() +
+       "#" + String(d["uptime_s"].as<unsigned long>());
+  return l;
+}
+
 void setupWeb() {
   webLock = xSemaphoreCreateMutex();
   refreshStateCache(true);
@@ -1292,6 +1416,15 @@ void setupWeb() {
     copy = stateCache;
     xSemaphoreGive(webLock);
     AsyncWebServerResponse *res = r->beginResponse(200, "application/json", copy);
+    res->addHeader("Cache-Control", "no-cache");
+    r->send(res);
+  });
+  server.on("/api/sensordata", HTTP_GET, [](AsyncWebServerRequest *r) {
+    String copy;
+    xSemaphoreTake(webLock, portMAX_DELAY);
+    copy = stateCache;
+    xSemaphoreGive(webLock);
+    AsyncWebServerResponse *res = r->beginResponse(200, "text/plain", sensorDataLine(copy));
     res->addHeader("Cache-Control", "no-cache");
     r->send(res);
   });
@@ -1556,6 +1689,7 @@ void printStatus() {
   if (!TANK_LEVEL_FITTED) Serial.println("tank level: not read here (TANK_LEVEL_FITTED false)");
   else if (tankFresh()) Serial.printf("tank level: %.1f cm to the water (%lu frames, %lu bad)\n", tankCm, (unsigned long)tankFrames, (unsigned long)tankBadFrames);
   else Serial.printf("tank level: no reading (%lu frames, %lu bad): A02YYUW TX on J5 E33, power on J15 V33/GND?\n", (unsigned long)tankFrames, (unsigned long)tankBadFrames);
+  printCamStatus();
 }
 
 // ---- PaulaDeployer / factory (as Chinampa and Daffodil): the same NVS namespaces and keys as
@@ -1616,7 +1750,7 @@ void printProductDefinition() {
   uint32_t labelBuild = p.getULong("labelBuild", 0);
   unsigned long commission = p.getULong("commission", 0);
   if (commission < 1704067200UL && timeValid) {  // before 2024: never set
-    commission = time(nullptr);
+    commission = nowEpoch();
     p.putULong("commission", commission);
   }
   p.end();
@@ -1640,12 +1774,50 @@ bool setClockPaula(const String &line) {
   return setClock(b);
 }
 
+// ---------------------------------------------------------------- packet codes (TOTP)
+// The customer's shared secret (SetSecret#<base32>#<digits>#<period>, stored as Esp32SecretManager does). Standard TOTP
+// on real UTC: the same codes as Paula's GetCommandCode and the framework. VerifyUserCode accepts any step of the last
+// 15 minutes and one ahead, and is locked for an hour after 5 wrong codes (as Cleotilde).
+#define TOTP_STEP_SEC 30
+#define VERIFY_STEPS_BACK 30
+#define VERIFY_MAX_FAILURES 5
+#define VERIFY_LOCKOUT_SEC 3600UL
+uint32_t totpFailSec[VERIFY_MAX_FAILURES];
+int totpFailPos = 0;
+
+long totpAt(uint32_t utc) {
+  String secret = nvsString("SecretManager", "Secret");
+  if (!secret.length()) return -1;
+  TOTP t(secret.c_str());
+  return t.gen_code((long)utc);
+}
+
+bool totpLocked() {
+  uint32_t now = millis() / 1000;
+  int n = 0;
+  for (int i = 0; i < VERIFY_MAX_FAILURES; i++)
+    if (totpFailSec[i] && now - totpFailSec[i] < VERIFY_LOCKOUT_SEC) n++;
+  return n >= VERIFY_MAX_FAILURES;
+}
+
+bool totpVerify(long code) {
+  if (!timeValid || totpLocked()) return false;
+  long step = (long)utcEpoch() / TOTP_STEP_SEC;
+  for (long st = step - VERIFY_STEPS_BACK; st <= step + 1; st++)
+    if (totpAt((uint32_t)(st * TOTP_STEP_SEC)) == code) return true;
+  totpFailSec[totpFailPos] = max<uint32_t>(1, millis() / 1000);
+  totpFailPos = (totpFailPos + 1) % VERIFY_MAX_FAILURES;
+  return false;
+}
+
 void printHelp() {
   Serial.println("Status | debug#0|1 | Restart | Help | Ping | GetFirmware | GetSerialNumber | GetProductDefinition");
+  Serial.println("Data: GetSensorData (one # line, also GET /api/sensordata) | SetSecret#<base32>#6#30 | GetCommandCode | VerifyUserCode#<code> | SetTimezone#<TZ rule>");
   Serial.println("SetTime#YYYY-MM-DD HH:MM:SS (local time)");
   Serial.println("pH calibration: CalPh#<buffer pH>[#<buffer temperature C>][#force] for each buffer (1-3), then CalSave | CalClear | CalReset");
   Serial.println("DO probe: DoRead | DoSalinity#<ppt> (0 for fresh water) | DoPressure#<kPa> | DoGetSettings | DoCalibrate#air|zero[#force] | DoFind (search every baud rate)");
   Serial.println("Fish: SetFish#silverperch | SetFish#trout (sets the water temperature and DO bands)");
+  Serial.println("Camera on USB1: Cam#on | Cam#off (5 V on USB1 for the ESP32-CAM)");
   Serial.println("Any RS485 probe: MbRead#<address>#<register>#<count> | MbWrite#<address>#<register>#<value> (decimal or 0x..)");
   Serial.println("WiFi: ConfigWifiSTA#<ssid>#<password>#<hostname> (another network, DHCP) | ConfigWifiSTA#SumpTrough## (back to the Sump, 192.168.4.50)");
   Serial.println("Web: http://192.168.4.50/ (page with the calibration wizards), /api/state (JSON)");
@@ -1724,6 +1896,11 @@ void handleCommand(String line) {
     Serial.println("Ok-SetSecret");
   } else if (c.equalsIgnoreCase("SetFish")) {
     Serial.println(setFish(field(line, 1)));
+  } else if (c.equalsIgnoreCase("Cam") || c.equalsIgnoreCase("Usb")) {
+    String v = field(line, 1);
+    if (v.equalsIgnoreCase("on") || v == "1") Serial.println(setCamPower(true));
+    else if (v.equalsIgnoreCase("off") || v == "0") Serial.println(setCamPower(false));
+    else { printCamStatus(); Serial.println("Failure-Cam-Cam#on | Cam#off"); }
   } else if (c.equalsIgnoreCase("SetDeviceName")) {
     nvsPutString("DeviceSenInf", "devicename", field(line, 1));
     loadDeviceNames();
@@ -1735,7 +1912,29 @@ void handleCommand(String line) {
   } else if (c.equalsIgnoreCase("ConfigWifiSTA")) {
     Serial.println(configWifiSta(field(line, 1), field(line, 2), field(line, 3)));
   } else if (c.equalsIgnoreCase("SetTimezone")) {
-    Serial.println("Ok-SetTimezone (this board keeps local wall time; nothing to change)");
+    String z = field(line, 1);
+    if (!z.length()) { Serial.println("Failure-SetTimezone-SetTimezone#<TZ rule>, e.g. AEST-10AEDT,M10.1.0,M4.1.0/3 (now " + tzRule + ")"); }
+    else {
+      tzRule = z;
+      Preferences zp;
+      zp.begin("cws", false);
+      zp.putString("tz", tzRule);
+      zp.end();
+      setenv("TZ", tzRule.c_str(), 1);
+      tzset();
+      Serial.println("Ok-SetTimezone-" + tzRule + " (local time now " + nowText() + ")");
+    }
+  } else if (c.equalsIgnoreCase("GetSensorData")) {
+    Serial.println(sensorDataLine(stateJson()));
+    Serial.println("Ok-GetSensorData");
+  } else if (c.equalsIgnoreCase("GetCommandCode")) {
+    long code = timeValid ? totpAt(utcEpoch()) : -2;
+    if (code == -2) Serial.println("Failure-GetCommandCode-clock not set");
+    else if (code < 0) Serial.println("Failure-NoSecret");
+    else Serial.printf("%06ld\n", code);
+  } else if (c.equalsIgnoreCase("VerifyUserCode")) {
+    String cs = field(line, 1);
+    Serial.println(cs.length() && totpVerify(cs.toInt()) ? "Ok-Valid Code" : "Failure-Invalid Code");
   } else if (c.equalsIgnoreCase("Help")) {
     printHelp();
     Serial.println("Ok-Help");
@@ -1754,7 +1953,7 @@ void setup() {
   if (esp_task_wdt_reconfigure(&wdt) != ESP_OK) esp_task_wdt_init(&wdt);
   esp_task_wdt_add(NULL);
 
-  pinMode(PIN_USB_POWER, INPUT);  // USB1 off (see Chinampa2SensorBoard usbPower()): saves current
+  pinMode(PIN_USB_POWER, INPUT);  // USB1 off until the camera setting is read (loadCamPower(), after the web lock exists)
   pinMode(RS485_DERE, OUTPUT);
   digitalWrite(RS485_DERE, LOW);
   Serial2.begin(DO_BAUD, SERIAL_8N1, RS485_RX, RS485_TX);
@@ -1780,6 +1979,7 @@ void setup() {
   loadWifiSettings();
   startWifi();
   setupWeb();
+  loadCamPower();  // the camera on USB1, if it was left on
 
   Serial.printf("ADS1115 0x48 %s, RTC %s, clock %s, pH calibration %u point(s). Type Help.\n", adsPresent ? "ok" : "NOT FOUND", rtcPresent ? "ok" : "NOT FOUND",
                 timeValid ? nowText().c_str() : "not set", cal.points);
@@ -1799,6 +1999,7 @@ void loop() {
   if (line.length() && millis() - lastCharMs > 150) { handleCommand(line); line = ""; }  // PaulaDeployer sends no newline
   serviceWeb();
   checkWifi();
+  serviceClock();
   samplePh();
   updatePh();
   readTemperatures();
