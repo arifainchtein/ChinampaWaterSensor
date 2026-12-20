@@ -1131,12 +1131,12 @@ const char *resetReasonText() {
   }
 }
 
-template <typename T> void putNum(T d, const char *key, float v, int decimals) {
+template <typename T> void putNum(T &&d, const char *key, float v, int decimals) {
   if (isnan(v) || isinf(v)) d[key] = nullptr;
   else d[key] = serialized(String(v, decimals));
 }
 
-template <typename T> void putTime(T d, const char *key, uint32_t e) {
+template <typename T> void putTime(T &&d, const char *key, uint32_t e) {
   if (e) d[key] = timeText(e);
   else d[key] = nullptr;
 }
