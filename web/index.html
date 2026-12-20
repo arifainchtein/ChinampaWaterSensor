@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <!-- ChinampaWaterSensor's page (2026-12-16, firmware v3: the board drawn as it is now, LED colours by value), styled like Chinampa's own page. Served gzipped from
-     flash (WebPage.h, made by build_web.py) at http://192.168.4.50/ on the Sump's WiFi.
+     flash (WebPage.h, made by build_web.py) at http://chinampa-watersensor.local/ (or http://192.168.50.1/ on the board's own network).
      Data: GET /api/state?ui=1 (every 5 s, every 2 s while a calibration is open). Buttons: POST /api/action answers
      {ok, id} at once (the async web server only queues it); the board's loop() does it and /api/state "action"
      {id, ok, msg} carries the outcome, which action() waits for. Actions:
@@ -116,7 +116,7 @@ ol.steps { margin:4px 0 8px 0; padding-left:20px; font-size:15px; } ol.steps li 
   </header>
   <hr>
   <div id="offline">The water sensor is not answering - retrying</div>
-  <div class="linkbar"><span id="readby" style="flex:1"></span><span class="net2"><span id="ssid">SumpTrough</span><a id="wifiicon" title="WiFi: choose the network"><i class="fas fa-wifi" style="font-size:20px"></i></a></span></div>
+  <div class="linkbar"><span id="readby" style="flex:1"></span><span class="net2"><span id="ssid">-</span><a id="wifiicon" title="WiFi: choose the network"><i class="fas fa-wifi" style="font-size:20px"></i></a></span></div>
   <div class="pills" id="pills"></div>
 
   <!-- ================================================================ Settings (header cog) -->
@@ -150,19 +150,16 @@ ol.steps { margin:4px 0 8px 0; padding-left:20px; font-size:15px; } ol.steps li 
       <div class="sect">Now</div>
       <div id="wf-now"></div>
       <div class="sect">Join a network</div>
-      <p class="note">For the bench or the office. Choose a network (or type its name), give its password, and the board joins it
-        and takes an address from that router. The board leaves this network to do it, so this page stops answering here: find the
+      <p class="note">At the fish tank that is Glass24 (the main network, where chinampa-teleonome reads the board). Choose a network
+        (or type its name), give its password, and the board joins it and takes an address from that router. The board leaves this network to do it, so this page stops answering here: find the
         board's new address on the router, or with the Status command over USB.</p>
       <button class="btn grey" id="wf-scan">Scan for networks</button> <span class="note" id="wf-scaninfo"></span>
       <div class="nets" id="wf-list" style="display:none"></div>
       <div class="field"><label>Network</label><input id="wf-ssid" type="text" autocomplete="off" placeholder="the network's name (SSID)"></div>
       <div class="field"><label>Password</label><input id="wf-pass" type="password" autocomplete="new-password" placeholder="blank for an open network"></div>
       <button class="btn" id="wf-join">Join this network</button>
-      <div class="sect">Back on the Sump</div>
-      <p class="note">In the Chinampa the board lives on the Sump's network, SumpTrough, at 192.168.4.50: that is where Chinampa reads it.</p>
-      <button class="btn green" id="wf-sump">Join the Sump (SumpTrough, 192.168.4.50)</button>
       <div class="msg" id="wf-msg"></div>
-      <p class="note">If the board cannot join the chosen network within 2 minutes, it opens its own network <b id="wf-apname">ChinH2O</b>:
+      <p class="note">With no network chosen, or if the board cannot join the chosen one within 2 minutes, it opens its own network <b id="wf-apname">ChinH2O</b>:
         join it from a phone and open <b>http://192.168.50.1/</b> to choose again. It closes once the board is on a network.</p>
     </div>
     <div class="ft"><button class="btn green close">Close</button></div>
@@ -388,8 +385,8 @@ function renderBoard(s) {
       cyan: 'no temperature sensor: 25 °C assumed'}],
     ['Level', s.tank_fitted ? (s.tank_ok ? num(s.tank_cm, 0) + ' cm' : 'none') : 'Daffodil', s.tank_fitted ? 'green readings · cyan none' : 'the FishTank Daffodil reads the tank for now',
      {cyan: 'no reading from the tank level sensor'}],
-    ['WiFi', s.wifi_up ? (s.on_sump ? 'Sump' : 'office') : 'down', 'green on ' + (s.ssid || 'SumpTrough') + ' · red not connected',
-     {red: 'not connected to ' + (s.ssid || 'SumpTrough')}],
+    ['WiFi', s.wifi_up ? 'up' : 'down', 'green on ' + (s.ssid || 'a network') + ' · red not connected',
+     {red: s.configured ? 'not connected to ' + s.ssid : 'no network chosen'}],
     ['Chinampa', s.polled_age_s !== null && s.polled_age_s < 120 ? 'reading' : 'not lately', 'blue: Chinampa read this board in the last 2 min', {}],
     ['Clock', s.time ? (s.ph_session || s.do_session ? 'calibrating' : 'set') : 'not set', 'blue a calibration is open · yellow clock not set',
      {yellow: 'the clock is not set: open the settings (cog)'}]];
@@ -441,7 +438,7 @@ function render() {
   $('name').textContent = s.name || 'Chinampa Water';
   $('time').textContent = s.time ? s.time : 'clock not set - open the settings (cog)';
   $('readby').textContent = s.polled_age_s === null ? 'Chinampa has not read this board since it started' : 'Read by Chinampa ' + ago(s.polled_age_s);
-  $('ssid').textContent = (s.ssid || 'SumpTrough') + (s.ip ? ' · ' + s.ip : '') + ' · ' + s.rssi + ' dBm';
+  $('ssid').textContent = (s.ssid || (s.ap ? s.ap + ' (own network)' : 'no network')) + (s.ip ? ' · ' + s.ip : '') + ' · ' + s.rssi + ' dBm';
 
   var pills = [];
   function pill(cls, txt) { pills.push('<span class="pill ' + cls + '">' + esc(txt) + '</span>'); }
@@ -644,7 +641,7 @@ function renderSet(fill) {
   $('fishinfo').innerHTML = 'Now: ' + fishInfo(s);
   $('clockinfo').innerHTML = row('Board', s.time ? esc(s.time) : '<span class="bad">not set</span>') + row('This phone', esc(localIso(phone).replace('T', ' ')));
   $('devinfo').innerHTML = row('Firmware', 'ChinampaWaterSensor v' + s.firmware) + row('Up', dur(s.uptime_s) + ' (last start: ' + esc(s.reset) + ')') +
-    row('WiFi', esc(s.ssid || 'SumpTrough') + ', ' + esc(s.ip || 'not connected') + ', ' + s.rssi + ' dBm') + row('Read by Chinampa', s.polls + ' times, last ' + ago(s.polled_age_s)) +
+    row('WiFi', esc(s.ssid || 'none chosen') + ', ' + esc(s.ip || 'not connected') + ', ' + s.rssi + ' dBm') + row('Read by Chinampa', s.polls + ' times, last ' + ago(s.polled_age_s)) +
     row('pH ADC (ADS1115 0x48)', s.ads ? 'ok' : '<span class="bad">not found</span>') + row('Clock chip (PCF8563)', s.rtc ? 'ok' : '<span class="bad">not found</span>') +
     row('J15 temperature probe', s.j15_c === null ? 'not fitted' : num(s.j15_c, 2) + ' °C') + row('Board temperature', num(s.board_c, 1) + ' °C');
 }
@@ -652,9 +649,9 @@ function renderSet(fill) {
 function bars(r) { return r >= -55 ? 'excellent' : r >= -67 ? 'good' : r >= -75 ? 'fair' : 'weak'; }
 function renderWifi() {
   var s = S, sc = s.wifi_scan || {nets: []};
-  $('wf-now').innerHTML = row('Network', esc(s.ssid) + (s.on_sump ? ' (the Sump)' : '')) +
+  $('wf-now').innerHTML = row('Network', s.configured ? esc(s.ssid) : 'none chosen') +
     row('State', s.wifi_up ? 'connected, ' + s.rssi + ' dBm (' + bars(s.rssi) + ')' : '<span class="bad">not connected</span>') +
-    row('Address', esc(s.ip || '-') + (s.on_sump ? ' (fixed)' : ' (from the router)')) +
+    row('Address', esc(s.ip || '-') + (s.ip ? ' (from the router), ' + esc(s.host) + '.local' : '')) +
     (s.ap ? row('Own network', '<b>' + esc(s.ap) + '</b> open at 192.168.50.1') : '');
   if (s.ap) $('wf-apname').textContent = s.ap;
   $('wf-scan').disabled = sc.running;
@@ -683,13 +680,7 @@ $('wf-join').onclick = function() {
   if (!ssid) { $('wf-msg').className = 'msg err'; $('wf-msg').textContent = 'Choose or type a network first'; return; }
   if (!confirm('Join "' + ssid + '"? The board leaves its current network, so this page stops answering here.')) return;
   action({'do':'wifijoin', ssid:ssid, pass:$('wf-pass').value}, $('wf-msg'), function(ok) {
-    if (ok) { $('wf-msg').className = 'msg'; $('wf-msg').textContent = 'Joining "' + ssid + '" in a few seconds. Find the board on that router as "' + (S.host || 'chinampa-water') + '", or with Status over USB.'; }
-  });
-};
-$('wf-sump').onclick = function() {
-  if (!confirm('Put the board back on the Sump (SumpTrough, 192.168.4.50)? This page stops answering here.')) return;
-  action({'do':'wifisump'}, $('wf-msg'), function(ok) {
-    if (ok) { $('wf-msg').className = 'msg'; $('wf-msg').textContent = 'Joining SumpTrough in a few seconds: the board will be at http://192.168.4.50/ on the Sump\'s network.'; }
+    if (ok) { $('wf-msg').className = 'msg'; $('wf-msg').textContent = 'Joining "' + ssid + '" in a few seconds. Find the board there at http://' + (S.host || 'chinampa-watersensor') + '.local/, or with Status over USB.'; }
   });
 };
 

@@ -3,13 +3,15 @@
 // Released the factory way: Arduino "Export compiled binary" -> ProjectWallLabelMaker cuts a GitHub release of this
 // folder (repo ChinampaWaterSensor) -> Paula flashes it. The page is in the firmware, so there is no data/ / www image.
 //
-// Chinampa Build 1 has no RS485, so this board uses the same trick as the Sump: it joins the Sump's own
-// WiFi (SSID SumpTrough, the Sump is the DHCP server at 192.168.4.1) with the fixed address 192.168.4.50
-// (outside the Sump's DHCP pool). For the bench or the office, ConfigWifiSTA#<ssid>#<password>#<hostname> (as
-// Chinampa) puts another network in NVS "WIFIData": the board then joins that one with DHCP instead (Status and
-// the page show its address); ConfigWifiSTA#SumpTrough## goes back to the Sump at 192.168.4.50. On the Sump's WiFi:
-//     http://192.168.4.50/            the board's page (readings, pH and DO calibration wizards, clock)
-//     http://192.168.4.50/api/state   the readings as JSON - what Chinampa (or curl) pulls
+// WiFi as a Daffodil. With no network saved, the board opens its own network (softAPSSID from the factory, else
+// its hostname, page at http://192.168.50.1/): join it from a phone and choose the network on the WiFi panel, or
+// send ConfigWifiSTA#<ssid>#<password>#<hostname> over serial. It is saved in NVS "WIFIData" and the board joins it
+// with DHCP and announces itself by mDNS as <hostname>.local (default chinampa-watersensor; a second Chinampa's board
+// is chinampa2-watersensor). At the fish tank that is the Glass24 access point on the main network, the same network
+// as chinampa-teleonome, which reads the board there. If it cannot join for 2 min, its own network opens again.
+//     http://chinampa-watersensor.local/                the board's page (readings, pH and DO calibration wizards, clock)
+//     http://chinampa-watersensor.local/api/state       the readings as JSON (the page, curl)
+//     http://chinampa-watersensor.local/api/sensordata  the readings as one line - what Chinampa pulls
 //     POST /api/action do=...         what the page's buttons send (queued for loop(), see runAction())
 // The page is web/index.html, gzipped into WebPage.h by build_web.py: edit web/, run python3 build_web.py, compile.
 //
@@ -29,6 +31,7 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include <WiFi.h>
+#include <ESPmDNS.h>  // <hostname>.local on any network the board joins (Chinampa reads it by name)
 #include <AsyncTCP.h>
 #include <ESPAsyncWebServer.h>
 #include <Preferences.h>
@@ -86,14 +89,11 @@
 #define NUM_LEDS 10
 
 // ---------------------------------------------------------------- WiFi
-#define WIFI_SSID "SumpTrough"
-#define WIFI_PASSWORD ""
-const IPAddress MY_IP(192, 168, 4, 50), GATEWAY_IP(192, 168, 4, 1), SUBNET_MASK(255, 255, 255, 0);
 #define WIFI_RETRY_MS 60000UL  // not connected this long -> start a fresh connection attempt
 #define WIFI_AP_AFTER_MS 120000UL      // not connected this long -> also open the board's own network (the page stays reachable)
 #define WIFI_RETRY_WITH_AP_MS 300000UL // while that network is open, try the chosen one less often (a try disturbs it)
 #define WIFI_JOIN_DELAY_MS 5000UL      // the page's "join" waits this long, so the page sees the answer before the switch
-const IPAddress AP_IP(192, 168, 50, 1), AP_MASK(255, 255, 255, 0);  // the board's own network (not 192.168.4.x: the Sump's)
+const IPAddress AP_IP(192, 168, 50, 1), AP_MASK(255, 255, 255, 0);  // the board's own network
 #define POLLED_RECENTLY_MS 120000UL
 // LED colours (see computeLeds)
 #define LED_PH_GREEN_LO 6.8f
@@ -191,7 +191,7 @@ bool debug = false;  // debug#1 / debug#0: running output. Off at every boot.
 // The RTC holds local wall time (as the other Chinampa boards). The ESP32's own clock is real UTC (time()) with the
 // timezone rule below (SetTimezone#<rule>, default Australian Eastern with daylight saving); nowEpoch() is the same
 // moment as local wall-clock seconds, which is what the page, the calibration dates and timeText() use. The packet
-// codes (TOTP) need the real UTC. With internet (not on the Sump's own WiFi) the clock is set from NTP and the RTC
+// codes (TOTP) need the real UTC. With internet the clock is set from NTP and the RTC
 // follows it; without, the RTC or the page's "set the clock" button sets it.
 #define RTC_ADDRESS 0x51
 bool rtcPresent = false, timeValid = false;
@@ -306,7 +306,7 @@ void ntpCallback(struct timeval *tv) { ntpGot = true; }
 
 // ---------------------------------------------------------------- fish tank level (A02YYUW)
 // Replaces the FishTank Daffodil's LoRa reading (often stale, leaving Chinampa's solenoid shut): the same sensor,
-// read here and served with the rest over the Sump's WiFi. With its RX unconnected the A02YYUW streams on its own,
+// read here and served with the rest over WiFi. With its RX unconnected the A02YYUW streams on its own,
 // every 100-300 ms, 9600 8N1: 0xFF, distance mm high, distance mm low, (0xFF + high + low) & 0xFF. Distance is from
 // the sensor down to the water, in cm - what the Daffodil sent as measuredHeight.
 #define TANK_BAUD 9600
@@ -968,9 +968,9 @@ uint32_t wifiLostMs = 0;
 bool wifiWasUp = false;
 String deviceName = "", deviceShortName = "";  // from Paula's SetDeviceName / SetDeviceShortName
 
-// The network to join: NVS "WIFIData" (ConfigWifiSTA, the same keys Chinampa and the factory use) when it names
-// a station network other than the Sump's, else SumpTrough with the fixed 192.168.4.50.
-String wifiSsid = WIFI_SSID, wifiPass = WIFI_PASSWORD, wifiHost = "chinampa-water";
+// The network to join: NVS "WIFIData" (ConfigWifiSTA, the same keys Chinampa and the factory use); none saved = only
+// the board's own network, as a Daffodil.
+String wifiSsid = "", wifiPass = "", wifiHost = "chinampa-watersensor";
 String apSsid = "ChinH2O", apPass = "";  // the board's own network: NVS softAPSSID / softAPPASS (set by the factory)
 bool apOn = false;
 uint32_t wifiJoinAtMs = 0;  // a join from the page, due at this time (0 = none)
@@ -980,7 +980,7 @@ ScanNet scanNets[20];
 int scanCount = 0;
 bool scanRunning = false;
 uint32_t scanDoneMs = 0;
-bool wifiOnSump() { return wifiSsid == WIFI_SSID; }
+bool wifiConfigured() { return wifiSsid.length() > 0; }
 
 void loadWifiSettings() {
   Preferences w;
@@ -990,8 +990,8 @@ void loadWifiSettings() {
   bool station = w.isKey("stationmode") ? w.getBool("stationmode", false) : false;
   w.end();
   if (station && ssid.length()) { wifiSsid = ssid; wifiPass = pass; }
-  else { wifiSsid = WIFI_SSID; wifiPass = WIFI_PASSWORD; }
-  wifiHost = host.length() ? host : String("chinampa-water");
+  else { wifiSsid = ""; wifiPass = ""; }
+  wifiHost = host.length() ? host : String("chinampa-watersensor");
   Preferences a;
   a.begin("WIFIData", true);
   String ap = a.isKey("softAPSSID") ? a.getString("softAPSSID", "") : "", app = a.isKey("softAPPASS") ? a.getString("softAPPASS", "") : "";
@@ -1006,7 +1006,8 @@ void apStart() {
   WiFi.softAPConfig(AP_IP, AP_IP, AP_MASK);
   WiFi.softAP(apSsid.c_str(), apPass.length() ? apPass.c_str() : nullptr);
   apOn = true;
-  Serial.printf("WiFi: cannot join %s - opened the board's own network %s, page at http://192.168.50.1/\n", wifiSsid.c_str(), apSsid.c_str());
+  if (wifiConfigured()) Serial.printf("WiFi: cannot join %s - opened the board's own network %s, page at http://192.168.50.1/\n", wifiSsid.c_str(), apSsid.c_str());
+  else Serial.printf("WiFi: no network saved - the board's own network %s is open, page at http://192.168.50.1/\n", apSsid.c_str());
 }
 
 void apStop() {
@@ -1018,11 +1019,11 @@ void apStop() {
 }
 
 void startWifi() {
+  if (!wifiConfigured()) { apStart(); return; }  // nothing to join: only the board's own network
   WiFi.disconnect(false);
   WiFi.mode(apOn ? WIFI_AP_STA : WIFI_STA);
   WiFi.setHostname(wifiHost.c_str());
-  if (wifiOnSump()) WiFi.config(MY_IP, GATEWAY_IP, SUBNET_MASK, GATEWAY_IP);
-  else WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE);  // DHCP
+  WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE);  // DHCP
   WiFi.setAutoReconnect(true);
   WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
 }
@@ -1042,12 +1043,12 @@ String configWifiSta(const String &ssid, const String &pass, const String &host,
   if (later) { wifiJoinAtMs = millis() + WIFI_JOIN_DELAY_MS; return "Ok-WiFi-" + ssid; }
   startWifi();
   wifiLostMs = millis();
-  return "Ok-ConfigWifiSTA-" + ssid + (wifiOnSump() ? " (the Sump: 192.168.4.50)" : " (DHCP: Status shows the address once joined)");
+  return "Ok-ConfigWifiSTA-" + ssid + " (DHCP: http://" + wifiHost + ".local/ once joined, Status shows the address)";
 }
 
-// NTP once the board has a network with internet (not the Sump's own WiFi); the RTC follows each NTP time.
+// NTP once the board has a network with internet; the RTC follows each NTP time.
 void serviceClock() {
-  if (!ntpStarted && WiFi.status() == WL_CONNECTED && !wifiOnSump()) {
+  if (!ntpStarted && WiFi.status() == WL_CONNECTED) {
     sntp_set_time_sync_notification_cb(ntpCallback);
     configTzTime(tzRule.c_str(), "pool.ntp.org", "time.google.com");
     ntpStarted = true;
@@ -1064,17 +1065,27 @@ void serviceClock() {
   }
 }
 
+// mDNS after each join (a new address, or a new hostname from ConfigWifiSTA): http://<hostname>.local/
+void startMdns() {
+  MDNS.end();
+  if (!MDNS.begin(wifiHost.c_str())) { Serial.println("WiFi: mDNS did not start"); return; }
+  MDNS.addService("http", "tcp", 80);
+  Serial.println("WiFi: mDNS http://" + wifiHost + ".local/");
+}
+
 void checkWifi() {
   bool up = WiFi.status() == WL_CONNECTED;
   if (up != wifiWasUp) {
     if (debug || up) Serial.println(up ? "WiFi: connected to " + wifiSsid + " as " + WiFi.localIP().toString() : String("WiFi: lost"));
+    if (up) startMdns();
     wifiWasUp = up;
     wifiLostMs = millis();
   }
   static uint32_t lastTry = 0;
   if (up) { apStop(); lastTry = millis(); }
   else {
-    if (!apOn && millis() - wifiLostMs > WIFI_AP_AFTER_MS) apStart();
+    if (!apOn && (!wifiConfigured() || millis() - wifiLostMs > WIFI_AP_AFTER_MS)) apStart();
+    if (!wifiConfigured()) lastTry = millis();  // nothing to retry
     if (millis() - lastTry > (apOn ? WIFI_RETRY_WITH_AP_MS : WIFI_RETRY_MS)) {
       if (debug) Serial.println("WiFi: retrying");
       startWifi();
@@ -1196,7 +1207,7 @@ String stateJson() {
   d["ssid"] = wifiSsid;
   d["ip"] = WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : String("");
   d["wifi_up"] = WiFi.status() == WL_CONNECTED;
-  d["on_sump"] = wifiOnSump();
+  d["configured"] = wifiConfigured();
   d["host"] = wifiHost;
   d["ap"] = apOn ? apSsid : String("");
   JsonObject sc = d["wifi_scan"].to<JsonObject>();
@@ -1345,7 +1356,6 @@ String runAction(const WebActionRequest &a) {
     return "Ok-WiFi-scanning";
   }
   if (a.what == "wifijoin") return configWifiSta(a.ssid, a.pass, "", true);
-  if (a.what == "wifisump") return configWifiSta(WIFI_SSID, WIFI_PASSWORD, "", true);
   return "Failure-action-unknown action " + a.what;
 }
 
@@ -1819,8 +1829,8 @@ void printHelp() {
   Serial.println("Fish: SetFish#silverperch | SetFish#trout (sets the water temperature and DO bands)");
   Serial.println("Camera on USB1: Cam#on | Cam#off (5 V on USB1 for the ESP32-CAM)");
   Serial.println("Any RS485 probe: MbRead#<address>#<register>#<count> | MbWrite#<address>#<register>#<value> (decimal or 0x..)");
-  Serial.println("WiFi: ConfigWifiSTA#<ssid>#<password>#<hostname> (another network, DHCP) | ConfigWifiSTA#SumpTrough## (back to the Sump, 192.168.4.50)");
-  Serial.println("Web: http://192.168.4.50/ (page with the calibration wizards), /api/state (JSON)");
+  Serial.println("WiFi: ConfigWifiSTA#<ssid>#<password>#<hostname> (join a network, DHCP, mDNS <hostname>.local); no network saved = own network, http://192.168.50.1/");
+  Serial.println("Web: http://" + wifiHost + ".local/ (page with the calibration wizards), /api/state (JSON), /api/sensordata (Chinampa's line)");
 }
 
 void handleCommand(String line) {
