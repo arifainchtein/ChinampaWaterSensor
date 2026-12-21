@@ -1065,12 +1065,31 @@ void serviceClock() {
   }
 }
 
-// mDNS after each join (a new address, or a new hostname from ConfigWifiSTA): http://<hostname>.local/
+// The name a Teleonome shows for this board: the factory's device name, else the WiFi hostname
+String announcedName() { return deviceName.length() ? deviceName : wifiHost; }
+
+// mDNS after each join (a new address, or a new hostname from ConfigWifiSTA) and each SetDeviceName:
+// http://<hostname>.local/, and (2026-12-21, Module-Discovery-Design.pdf) the one service every DigitalStables module
+// announces, _digitalstables._tcp, whose TXT says what it is, so a Teleonome finds it by itself: proto (this TXT's
+// version), function (field 0 of the data line), serial (the identity), name, hardware, firmware, data (where the
+// readings are). Not on the board's own network: there is no Teleonome there.
 void startMdns() {
   MDNS.end();
   if (!MDNS.begin(wifiHost.c_str())) { Serial.println("WiFi: mDNS did not start"); return; }
   MDNS.addService("http", "tcp", 80);
-  Serial.println("WiFi: mDNS http://" + wifiHost + ".local/");
+  Preferences p;
+  p.begin("productdef", true);
+  String pcbs = p.getString("pcbs", "");
+  p.end();
+  MDNS.addService("digitalstables", "tcp", 80);
+  MDNS.addServiceTxt("digitalstables", "tcp", "proto", "1");
+  MDNS.addServiceTxt("digitalstables", "tcp", "function", "ChinampaWaterSensor");
+  MDNS.addServiceTxt("digitalstables", "tcp", "serial", serialNumber());
+  MDNS.addServiceTxt("digitalstables", "tcp", "name", announcedName());
+  MDNS.addServiceTxt("digitalstables", "tcp", "hardware", pcbs.length() ? pcbs : String("ChinampaWaterSensor"));
+  MDNS.addServiceTxt("digitalstables", "tcp", "firmware", String(FIRMWARE_VERSION));
+  MDNS.addServiceTxt("digitalstables", "tcp", "data", "/api/sensordata");
+  Serial.println("WiFi: mDNS http://" + wifiHost + ".local/, announced as " + announcedName() + " (_digitalstables._tcp)");
 }
 
 void checkWifi() {
@@ -1397,7 +1416,8 @@ String postArg(AsyncWebServerRequest *r, const char *name) { return r->hasParam(
 // GetSensorData: the readings as one '#' line, the same on the serial port (RS485 later) and at GET /api/sensordata.
 // Fields, APPEND ONLY (never reorder): 0 deviceTypeId, 1 serialNumber, 2 utc (Unix seconds, empty = clock not set),
 // 3 firmware, 4 pH, 5 pH mV, 6 water temperature C, 7 tank level cm, 8 DO mg/L, 9 DO % saturation, 10 board C,
-// 11 WiFi RSSI, 12 IP address, 13 uptime s. A reading that is not available is an empty field.
+// 11 WiFi RSSI, 12 IP address, 13 uptime s, 14 name (2026-12-21: the device name, else the WiFi hostname - what a
+// telepathon is called). A reading that is not available is an empty field; '#' in the name becomes '-'.
 String sensorDataLine(const String &json) {
   JsonDocument d;
   if (deserializeJson(d, json)) return "";
@@ -1407,6 +1427,9 @@ String sensorDataLine(const String &json) {
   l += "#" + String(d["firmware"].as<int>()) + "#" + num("ph", 2) + "#" + num("ph_mv", 2) + "#" + num("water_c", 2) + "#" + num("tank_cm", 1) +
        "#" + num("do_mgl", 2) + "#" + num("do_sat_pct", 1) + "#" + num("board_c", 1) + "#" + String(d["rssi"].as<int>()) + "#" + d["ip"].as<String>() +
        "#" + String(d["uptime_s"].as<unsigned long>());
+  String name = announcedName();
+  name.replace("#", "-");
+  l += "#" + name;
   return l;
 }
 
@@ -1914,6 +1937,7 @@ void handleCommand(String line) {
   } else if (c.equalsIgnoreCase("SetDeviceName")) {
     nvsPutString("DeviceSenInf", "devicename", field(line, 1));
     loadDeviceNames();
+    if (WiFi.status() == WL_CONNECTED) startMdns();  // the Teleonomes see the new name at once
     Serial.println("Ok-SetDeviceName");
   } else if (c.equalsIgnoreCase("SetDeviceShortName")) {
     nvsPutString("DeviceSenInf", "deviceshortname", field(line, 1));

@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Chinampa module discovery, design</title>
+<style>
+  @page { size: A4; margin: 18mm 16mm 18mm 16mm;
+          @bottom-right { content: "Module discovery design · page " counter(page) " of " counter(pages); font-size: 8pt; color: #777; } }
+  body { font-family: "DejaVu Sans", "Liberation Sans", Arial, sans-serif; font-size: 9.6pt; line-height: 1.45; color: #1d1d1d; }
+  h1 { font-size: 19pt; margin: 0 0 2pt 0; }
+  .byline { color: #666; font-size: 9pt; margin-bottom: 12pt; }
+  h2 { font-size: 13pt; margin: 18pt 0 5pt 0; padding-bottom: 2pt; border-bottom: 1.5pt solid #39B54A; page-break-after: avoid; }
+  h3 { font-size: 10.5pt; margin: 11pt 0 3pt 0; page-break-after: avoid; }
+  p { margin: 0 0 6pt 0; }
+  ul, ol { margin: 0 0 6pt 0; padding-left: 16pt; }
+  li { margin-bottom: 2pt; }
+  table { border-collapse: collapse; width: 100%; margin: 4pt 0 8pt 0; font-size: 8.8pt; page-break-inside: avoid; }
+  th, td { border: 0.6pt solid #bbb; padding: 3pt 5pt; text-align: left; vertical-align: top; }
+  th { background: #E3F0D2; }
+  code { font-family: "DejaVu Sans Mono", monospace; font-size: 8.6pt; }
+  .lead { font-size: 10.2pt; }
+  .note { background: #f3f8ee; border-left: 3pt solid #39B54A; padding: 5pt 8pt; margin: 6pt 0 8pt 0; }
+  .warn { background: #fff6ec; border-left: 3pt solid #d97706; padding: 5pt 8pt; margin: 6pt 0 8pt 0; }
+  .formula { white-space: pre; font-family: "DejaVu Sans Mono", monospace; font-size: 8.4pt; background: #f5f5f5; padding: 4pt 8pt; margin: 4pt 0 8pt 0; }
+  figure { margin: 6pt 0 10pt 0; page-break-inside: avoid; }
+  figcaption { font-size: 8.5pt; color: #555; margin-top: 2pt; }
+  svg { width: 100%; height: auto; }
+</style>
+</head>
+<body>
+
+<h1>Chinampa module discovery</h1>
+<div class="byline">Design document · Chinampa · 2026-12-21 · Nothing here is built yet</div>
+
+<p class="lead">A Chinampa is a Teleonome on a Pi plus any number of DigitalStables modules on the same network:
+water sensor boards today, Nitro (automated nitrogen tests) and cameras such as FishTankCam next. This design makes
+the Teleonome <b>find its modules by itself</b>, however many there are and whatever they are, so adding a second
+water board or a Nitro needs no address typed anywhere and no new sperm.</p>
+
+<div class="note">This builds on <b>WiFi telepathons</b> (WifiTelepathons-Design.md, 2026-12-20), which already decided
+most of the model, and fits <b>Nitro</b> (Nitro-Design.pdf, 2026-12-21), which assumes Nitro is read over WiFi with a
+TOTP code each pulse. What is new here: discovery becomes one shared part of the framework for every kind of
+module, it listens through <b>avahi</b> instead of JmDNS, each kind of module has its own reader, and the webapp gets a
+page that shows every module found and why it is or is not being read.</div>
+
+<h2>1. Principles</h2>
+<ul>
+  <li><b>A module knows nothing about who reads it.</b> It announces itself and answers any request that carries a valid
+      code from the customer's secret. Several Teleonomes may read the same module.</li>
+  <li><b>One service type for every DigitalStables module:</b> <code>_digitalstables._tcp</code>. Its TXT record says
+      what the module does (its <i>function</i>), so a general board such as a Gloria can be many things.</li>
+  <li><b>The Denome lists functions, never modules.</b> Chinampa's Denome says "I read ChinampaWaterSensor and Nitro"; it
+      never names a board, an address or a serial number. Each module found becomes a <b>telepathon</b> (its own
+      DeneChain in the Telepathons nucleus), as a Daffodil does for Annabelle.</li>
+  <li><b>The secret is the membership.</b> A module with another customer's secret never answers with data, so it never
+      becomes a telepathon. There is no "adopt" button: allocating a module to the customer (SetSecret, Allocate
+      Customer) is what makes it theirs.</li>
+  <li><b>The serial number is the identity.</b> Addresses and names can change; the ESP32's serial cannot. A module that
+      moves network, gets a new IP or a new name stays the same telepathon.</li>
+  <li><b>Nothing on the network gets louder.</b> The Pi only listens. In October the Hypothalamus's JmDNS re-announced
+      itself about 18 times a second and drained Annabelle's ESP32 memory (Continuity bug #24); discovery must not bring
+      that back.</li>
+</ul>
+
+<h2>2. The announcement (every module's firmware)</h2>
+<p>Next to the existing <code>http</code> service, each module announces <code>_digitalstables._tcp</code> on port 80
+with these TXT keys:</p>
+<table>
+  <tr><th style="width:16%">Key</th><th style="width:34%">Example</th><th>Meaning</th></tr>
+  <tr><td><code>proto</code></td><td><code>1</code></td><td>Version of this announcement, so the keys can change later without confusing older Teleonomes.</td></tr>
+  <tr><td><code>function</code></td><td><code>ChinampaWaterSensor</code></td><td>What it does: the same word as field 0 of its data line. Several functions separated by commas.</td></tr>
+  <tr><td><code>serial</code></td><td><code>ccddddd8cbb0</code></td><td>The ESP32 efuse MAC, 12 hex digits, lower case: the identity.</td></tr>
+  <tr><td><code>name</code></td><td><code>ChinH2O</code></td><td>The device name (factory DeviceSenInf <code>devicename</code>), else the WiFi hostname.</td></tr>
+  <tr><td><code>hardware</code></td><td><code>ChinampaWaterSensor-B1</code></td><td>The board and build, for diagnosis.</td></tr>
+  <tr><td><code>firmware</code></td><td><code>13</code></td><td>The firmware release number.</td></tr>
+  <tr><td><code>data</code></td><td><code>/api/sensordata</code></td><td>Where its readings are, for modules that are polled. Absent for modules that send by themselves (cameras).</td></tr>
+</table>
+<p>The announcement is redone whenever the module joins a network or is renamed. On its own setup network (softAP) the
+module announces nothing.</p>
+
+<h3>Codes on requests (from WiFi telepathons, unchanged)</h3>
+<p>On the main network, <code>/api/sensordata</code>, <code>/api/state</code> and <code>/api/action</code> need
+<code>code=&lt;6 digits&gt;</code>, checked like the Field Packet Receiver does (the current 30 s step and one on each side).
+Without a valid code, or before the clock is set, the answer is <b>401</b> and no data. On its own setup network
+everything stays open, so a new module can be set up from a phone. This is switched on only together with the
+Teleonome reader that sends codes (section 6), so the current reading never breaks.</p>
+
+<h2>3. Discovery on the Teleonome: ModuleDiscovery</h2>
+<p>One new framework class, <code>ModuleDiscovery</code>, started once by the Hypothalamus. It is shared by every
+function; it knows nothing about water or nitrogen.</p>
+<ul>
+  <li><b>Listens through avahi</b>, which already runs on every Teleonome and keeps its own cache of what the network
+      announces. Every 60 s it runs
+      <code>avahi-browse --parsable --resolve --terminate _digitalstables._tcp</code> (or reads the same through avahi's
+      D-Bus interface) and reads the resolved IPv4 lines. Nothing is announced from the Pi for this, and no JmDNS
+      instance is created.</li>
+  <li><b>Keeps a registry</b>, serial → function(s), name, host, address, port, firmware, data path, first seen, last seen.
+      A module missing from three scans in a row is marked <i>Not present</i>, not forgotten.</li>
+  <li><b>Writes the registry</b> to <code>DiscoveredModules.json</code> in the Teleonome folder after each scan, so the
+      webapp can show it without asking the Hypothalamus.</li>
+  <li>A module whose TXT has no <code>serial</code>, a malformed serial or an unknown <code>proto</code> is listed as
+      <i>Not understood</i> and never read.</li>
+</ul>
+<div class="formula">=;wlan0;IPv4;ChinH2O;_digitalstables._tcp;local;ChinH2O.local;192.168.1.113;80;"proto=1" "function=ChinampaWaterSensor" "serial=ccddddd8cbb0" ...</div>
+<p style="font-size:8.6pt;color:#555">One resolved line from avahi-browse --parsable: everything the registry needs.</p>
+
+<h2>4. Reading: one reader per function</h2>
+<p>The Denome gets a <code>Telepathon Functions</code> list. Each function names the reader class that knows how to talk to
+that kind of module and the deserializer that turns its answer into a telepathon DeneChain:</p>
+<table>
+  <tr><th style="width:22%">Function</th><th style="width:28%">How it is read</th><th>Reader / deserializer</th></tr>
+  <tr><td>ChinampaWaterSensor</td><td>polled each pulse: <code>GET data?code=</code>, one # line</td><td>ChinampaWaterSensorReader / ChinampaWaterSensorDeserializer</td></tr>
+  <tr><td>Nitro</td><td>polled each pulse; a full run of tests takes about an hour, so most pulses return the last results</td><td>NitroReader / NitroDeserializer (later)</td></tr>
+  <tr><td>FishTankCam and other cameras</td><td>not polled: the camera sends its photos (packet type CameraPhoto)</td><td>none; discovery only lists it, so the webapp can show it is alive</td></tr>
+</table>
+<p>Each pulse, for every module in the registry that is <i>Present</i> and whose function is in the list: the reader asks it with
+a fresh code and a short timeout, and the deserializer's DeneChain goes through <b>TelepathonIntake</b>, the shared intake
+WiFi telepathons takes out of AnnabelleReader (name checks, renames, carry-over of Vital Signs and Device Identity,
+freshness guard, storing, publishing). A 401 marks the module <i>Wrong secret</i>; no answer marks it <i>Not answering</i>.
+Each is logged once when it changes, not every pulse.</p>
+<p>The secret: Chinampa has no mother ESP32, so the readers make their codes from the Pi's <code>SecretKey</code>, the same file
+the Simple Micro Controller and Allocate Teleonome use. Allocating the Teleonome to a new customer therefore moves the
+readers to that customer's modules with nothing else to change.</p>
+
+<h2>5. Webapp: the Modules page</h2>
+<p>A page (and later a panel) that lists the registry: function, name, serial, address, firmware, last seen, and its state.</p>
+<table>
+  <tr><th style="width:20%">State</th><th>Meaning, and what to do</th></tr>
+  <tr><td>Reading</td><td>Answers with data each pulse; it is a telepathon.</td></tr>
+  <tr><td>Wrong secret</td><td>Answers 401: it belongs to another customer, or was never given this one. Allocate Customer in the factory.</td></tr>
+  <tr><td>Not answering</td><td>Announced, but its requests time out. WiFi signal, or the module is busy or crashed.</td></tr>
+  <tr><td>Not read here</td><td>Its function is not in this Teleonome's Telepathon Functions (e.g. a Nitro before the Nitro sperm).</td></tr>
+  <tr><td>Not present</td><td>Seen before, missing from three scans.</td></tr>
+  <tr><td>Not understood</td><td>Announces <code>_digitalstables._tcp</code> without a valid serial or with an unknown proto: old firmware.</td></tr>
+</table>
+<p>Telepathons get the same cards Annabelle's have, and their settings cog goes through the Teleonome, which holds the
+secret (WiFi telepathons, section 3).</p>
+
+<h2>6. Order of work, each step testable in the office</h2>
+<ol>
+  <li><b>Firmware: the announcement</b> (section 2, without codes) and the device name as field 14 of the data line. Harmless to
+      the current reading. Release and flash ChinH2O the factory way. Check on the Pi:
+      <code>avahi-browse -rt _digitalstables._tcp</code> shows its TXT.</li>
+  <li><b>Framework: ModuleDiscovery</b> on its own, plus a small command-line check that prints the registry, run on chinampa-teleonome.</li>
+  <li><b>Framework: TelepathonIntake</b> taken out of AnnabelleReader, on its own. Annabelle runs on it before anything else
+      depends on it, to see that nothing changed (she is live).</li>
+  <li><b>Framework: ChinampaWaterSensorReader and deserializer</b>; sperm with <code>Telepathon Functions</code> replacing
+      Board Address; fertilize the live Chinampa. Check: ChinH2O appears in the Telepathons nucleus and its readings change every pulse.</li>
+  <li><b>Firmware: codes on requests</b>, now that the reader sends them. Check: <code>curl</code> without a code gets 401.</li>
+  <li><b>Webapp: the Modules page</b>, then the telepathon cards and the cog.</li>
+  <li><b>Nitro</b> joins by announcing <code>function=Nitro</code>; only its reader, deserializer and the function in the Denome are new.</li>
+</ol>
+<div class="note"><b>Until step 4</b> the live Chinampa reads ChinH2O through the old fixed Board Address, changed today from
+<code>192.168.4.50</code> to <code>ChinH2O.local</code> with ChinampaBoardAddress.sperm. Step 4 replaces it; nothing has to be undone.</div>
+
+<h2>7. Open questions</h2>
+<ol>
+  <li><b>Which module feeds Chinampa's own logic when there are several of one kind?</b> Its actions read pH and temperature,
+      and later free ammonia needs pH, temperature and TAN from the same moment. Proposal: a <code>Primary</code> DeneWord per
+      function holding a serial number, set from the Modules page (a mutation), defaulting to the first module of that function
+      ever read. The other modules are still telepathons with history; they just don't drive actions.</li>
+  <li><b>How do cameras find the Teleonome?</b> They send, so they need its address. The Teleonome already announces
+      <code>_teleonome._tcp</code> through avahi; a camera can browse for it and pick the one whose TXT carries its customer, or be
+      told the Teleonome's name at setup. Recommendation: browse, with the name at setup as the fallback.</li>
+  <li><b>Several Teleonomes on one network</b> (Chinampa and annabelle-teleonome both see every module). Fine by design: each reads
+      only its own functions with its own secret. Annabelle may read Chinampa's modules as a read-only view if her customer and
+      functions match, which was the plan (Chinampa must never depend on Annabelle).</li>
+  <li><b>The board's own page on the main network</b> once codes are required (WiFi telepathons, open question 1). Still: ask for a
+      6-digit code once per session.</li>
+  <li><b>Replay of codes</b> for actions: the readers' codes are good for about 90 s on the local network. For
+      <code>/api/action</code>, should each code be accepted only once, as the Simple Micro Controller now does for older codes?</li>
+</ol>
+
+</body>
+</html>
